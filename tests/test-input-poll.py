@@ -39,9 +39,10 @@ public:
  uint64_t pollCount=0,eventCount=0,updateCount=0,bulkCount=0,transferFailures=0;
  uint64_t lastPollStart=0,lastDiagnostic=0,maxPollGapUS=0,maxPollWorkUS=0,chordStart=0;
  unsigned maxPending=0,quiesced=0;
- unsigned rawLogs=0,statusLogs=0,clears=0;
+ unsigned rawLogs=0,statusLogs=0,statusRawLogs=0,clears=0;
  uint64_t lastResetUS=0;
  uint64_t idCounts[4]={0,0,0,0};
+ uint64_t statusCounts[5]={0,0,0,0,0};
  unsigned initAttempts=0,initCalls=0;bool initPending=false;uint64_t nextInitUS=0;
  uint64_t transferTimeUS=0,maxTransferUS=0;
  std::vector<Read> script;size_t next=0;
@@ -52,7 +53,7 @@ public:
   assert(n&&n<=256&&next<script.size());const auto&r=script[next++];assert(r.cmd==cmd&&r.bytes.size()==n);
   if(r.ok)memcpy(out,r.bytes.data(),n);return r.ok;
  }
- bool writeCommand(uint8_t *data,unsigned n){assert(n==1&&data[0]==0x62);++clears;return true;}
+ bool writeCommand(uint8_t *data,unsigned n){assert(n==1&&data[0]==0x62);return true;}
  void add(uint8_t cmd,const std::vector<Event>&events,bool ok=true){
   Read r={cmd,{},ok};for(auto&e:events)r.bytes.insert(r.bytes.end(),e.begin(),e.end());script.push_back(r);
  }
@@ -70,21 +71,29 @@ int main(){
   tick=s.nextInitUS;s.add(0x60,{Event{}});B2LInput::poll(&s,&timer);
   assert(s.initCalls==1&&s.touch&&!s.initPending&&s.next==1&&timer.ms==20);
  }
- // Preserve a press, 30 moves and release in chronological order using 2 bus commands.
+ // Preserve a press, 29 moves and release in chronological order using 2 bus commands.
  {B2LInput s;delivered.clear();std::vector<Event> bulk;
-  s.add(0x60,{event(1,100,200,31)});
-  for(unsigned i=0;i<30;i++)bulk.push_back(event(2,101+i,201+i,30-i));
+  s.add(0x60,{event(1,100,200,30)});
+  for(unsigned i=0;i<29;i++)bulk.push_back(event(2,101+i,201+i,29-i));
   bulk.push_back(event(3,140,240,0));s.add(0x61,bulk);
-  B2LInput::poll(&s,&timer);assert(s.next==2&&s.eventCount==32&&s.updateCount==32&&s.bulkCount==1);
-  assert(delivered.size()==32&&std::get<1>(delivered.front())==1&&std::get<1>(delivered.back())==0);
-  assert(std::get<2>(delivered[1])==101&&std::get<2>(delivered[30])==130&&!s.pointer.Active);
+  B2LInput::poll(&s,&timer);assert(s.next==2&&s.eventCount==31&&s.updateCount==31&&s.bulkCount==1);
+  assert(delivered.size()==31&&std::get<1>(delivered.front())==1&&std::get<1>(delivered.back())==0);
+  assert(std::get<2>(delivered[1])==101&&std::get<2>(delivered[29])==129&&!s.pointer.Active);
  }
- // A left count >=32 is B2LTouchDxe's overflow signal: deliver the first
- // record, then clear the queue instead of reading 31 stale records.
+ // y771: left_event is five bits and 31 is the overflow signal.  Clear the
+ // stack and release the contact instead of reading 31 stale records.
+ {B2LInput s;delivered.clear();s.pointer.Active=1;s.pointer.X=10;s.pointer.Y=20;
+  s.add(0x60,{event(1,100,200,31)});
+  B2LInput::poll(&s,&timer);assert(s.eventCount==1&&s.maxPending==31&&s.clears==1&&s.next==1&&s.touch&&!s.failures);
+  assert(!s.pointer.Active&&delivered.size()==1&&std::get<1>(delivered[0])==0);
+ }
+ // Bit 5 of byte 7 is max_energy_flag, not the 32's bit of the count.  A
+ // strong touch with no backlog must deliver normally, not look like overflow.
  {B2LInput s;delivered.clear();
-  s.add(0x60,{event(1,100,200,63)});
-  B2LInput::poll(&s,&timer);assert(s.eventCount==1&&s.maxPending==63&&s.clears==1&&s.next==1&&s.touch&&!s.failures);
-  s.add(0x60,{event(3,150,250,0)});B2LInput::poll(&s,&timer);assert(!s.pointer.Active&&s.eventCount==2);
+  Event strong=event(1,100,200,0);strong[7]|=0x20;
+  s.add(0x60,{strong});
+  B2LInput::poll(&s,&timer);assert(s.next==1&&s.clears==0&&s.bulkCount==0&&s.maxPending==0);
+  assert(delivered.size()==1&&std::get<1>(delivered[0])==1&&s.pointer.Active);
  }
  // ESD status reinitialises the IC instead of being ignored.
  {B2LInput s;delivered.clear();tick=2000000;

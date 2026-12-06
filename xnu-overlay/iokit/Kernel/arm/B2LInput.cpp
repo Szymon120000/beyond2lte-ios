@@ -35,8 +35,11 @@ class B2LInput : public IOService {
     unsigned maxPending;
     unsigned rawLogs;         /* bounded dump of rejected coordinate events */
     unsigned statusLogs;      /* bounded dump of ESD / queue-full status */
+    unsigned statusRawLogs;   /* bounded dump of every status record */
+    unsigned clears;          /* overflow clears issued to the controller */
     uint64_t lastResetUS;     /* rate-limit a status-driven reinitialisation */
     uint64_t idCounts[4];     /* FIFO records by event id, for the PERF line */
+    uint64_t statusCounts[5]; /* boot-complete, queue-full, ESD, other err, other */
     uint64_t transferTimeUS,maxTransferUS;
     static uint64_t uptimeUS(){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000;}
     uint8_t lastCommand;
@@ -141,8 +144,11 @@ bool B2LInput::start(IOService *provider){
     if(!IOService::start(provider))return false;
     rawLogs=0;
     statusLogs=0;
+    statusRawLogs=0;
+    clears=0;
     lastResetUS=0;
     idCounts[0]=idCounts[1]=idCounts[2]=idCounts[3]=0;
+    for(unsigned i=0;i<5;++i)statusCounts[i]=0;
     gpioDesc=IOMemoryDescriptor::withPhysicalAddress(0x15850000,4096,kIODirectionInOut);
     if(gpioDesc)gpioMap=gpioDesc->map(kIOMapInhibitCache);
     if(!gpioMap)return false;
@@ -198,12 +204,24 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
     }else s->chordStart=0;
     if(s->initPending && begin>=s->nextInitUS)s->initializeTouch();
     if(s->touch){
-        /* Same bounded READ_ONE / READ_ALL sequence as B2LTouchDxe. Read
-         * up to 32 FIFO records per tick instead of four individual commands.
-         * Deliver the first event before the bulk read so a failed bulk read
-         * cannot silently swallow a valid press/release already consumed. */
+        /* Same bounded READ_ONE / READ_ALL sequence as the y771 driver.  Read
+         * at most 30 queued records after the first one per tick instead of
+         * four individual commands.  Deliver the first event before the bulk
+         * read so a failed bulk read cannot silently swallow a valid
+         * press/release already consumed. */
         auto statusEvent=[s](const uint8_t *e){
             uint8_t stype=(uint8_t)((e[0]>>2)&0xF),id=e[1];
+            unsigned slot=4;
+            if(stype==2&&id==0)slot=0;            /* watchdog boot complete */
+            else if(stype==1&&id==1)slot=1;       /* queue full */
+            else if(stype==1&&id==2)slot=2;       /* ESD */
+            else if(stype==1)slot=3;              /* other error */
+            ++s->statusCounts[slot];
+            if(s->statusRawLogs<4){
+                ++s->statusRawLogs;
+                b2l_diag_record("B2L TOUCH STATUS: stype=%u id=%u %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                    stype,id,e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7]);
+            }
             /* ESD, or a watchdog boot-complete, means the touch IC lost its
              * state; schedule the same reinitialisation the boot path uses.
              * Rate-limit so a repeating status cannot spin the bus. */
@@ -233,44 +251,55 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
         if(ok && events[0][0]){
             ++s->eventCount;
             ++s->idCounts[events[0][0]&3];
-            if((events[0][0]&3)==1)statusEvent(events[0]);
-            B2L_SEC_TS_PARSE_RESULT first=B2LSecTsParseEvent(events[0],&s->pointer);
-            if(first==B2LSecTsUpdated){
-                ++s->updateCount;
-                b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
-            }else if((events[0][0]&3)==0&&s->rawLogs<8){
-                /* Only coordinate records matter here; boot-time status
-                 * records must not spend the eight-line budget. */
-                ++s->rawLogs;
-                b2l_diag_record("B2L TOUCH RAW: where=first result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
-                    (int)first,events[0][0],events[0][1],events[0][2],events[0][3],events[0][4],events[0][5],events[0][6],events[0][7],
-                    B2LSecTsRemainingEvents(events[0]));
-            }
             unsigned remaining=B2LSecTsRemainingEvents(events[0]);
             if(remaining>s->maxPending)s->maxPending=remaining;
-            /* B2LTouchDxe treats a left count of 32 or more as an invalid,
-             * overflowed queue and clears it; reading 31 records only returns
-             * stale data.  The first record above is still delivered. */
-            if(remaining>=32){
+            /* y771 packs left_event as five bits and defines MAX_EVENT_COUNT
+             * as 31, so a left count of 31 is the controller's overflow
+             * signal, not a backlog.  The vendor driver clears the stack and
+             * releases every finger without using the records still queued;
+             * do the same.  The old six-bit read treated bit 5
+             * (max_energy_flag) as 32, so a strong touch looked like a
+             * 32-record backlog and the driver read stale records instead. */
+            if(remaining>30){
                 uint8_t clear=0x62;
                 s->writeCommand(&clear,1);
-                if(s->statusLogs++<8)b2l_diag_record("B2L TOUCH: queue overflow remaining=%u; cleared\n",remaining);
-            }else if(remaining){
-                ++s->bulkCount;
-                ok=s->command(0x61,&events[1][0],remaining*B2L_SEC_TS_EVENT_SIZE);
-                if(ok)for(unsigned i=1;i<=remaining;++i){
-                    ++s->eventCount;
-                    ++s->idCounts[events[i][0]&3];
-                    if((events[i][0]&3)==1)statusEvent(events[i]);
-                    B2L_SEC_TS_PARSE_RESULT r=B2LSecTsParseEvent(events[i],&s->pointer);
-                    if(r==B2LSecTsUpdated){
-                        ++s->updateCount;
-                        b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
-                    }else if((events[i][0]&3)==0&&s->rawLogs<8){
-                        ++s->rawLogs;
-                        b2l_diag_record("B2L TOUCH RAW: where=bulk%u result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
-                            i,(int)r,events[i][0],events[i][1],events[i][2],events[i][3],events[i][4],events[i][5],events[i][6],events[i][7],
-                            B2LSecTsRemainingEvents(events[i]));
+                ++s->clears;
+                if(s->statusLogs++<8)b2l_diag_record("B2L TOUCH: queue overflow remaining=%u; cleared, releasing contact\n",remaining);
+                if(s->pointer.Active){
+                    b2l_hid_touch(0,0,s->pointer.X,s->pointer.Y);
+                    s->pointer.Active=0;
+                }
+            }else{
+                if((events[0][0]&3)==1)statusEvent(events[0]);
+                B2L_SEC_TS_PARSE_RESULT first=B2LSecTsParseEvent(events[0],&s->pointer);
+                if(first==B2LSecTsUpdated){
+                    ++s->updateCount;
+                    b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
+                }else if((events[0][0]&3)==0&&s->rawLogs<8){
+                    /* Only coordinate records matter here; boot-time status
+                     * records must not spend the eight-line budget. */
+                    ++s->rawLogs;
+                    b2l_diag_record("B2L TOUCH RAW: where=first result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
+                        (int)first,events[0][0],events[0][1],events[0][2],events[0][3],events[0][4],events[0][5],events[0][6],events[0][7],
+                        remaining);
+                }
+                if(remaining){
+                    ++s->bulkCount;
+                    ok=s->command(0x61,&events[1][0],remaining*B2L_SEC_TS_EVENT_SIZE);
+                    if(ok)for(unsigned i=1;i<=remaining;++i){
+                        ++s->eventCount;
+                        ++s->idCounts[events[i][0]&3];
+                        if((events[i][0]&3)==1)statusEvent(events[i]);
+                        B2L_SEC_TS_PARSE_RESULT r=B2LSecTsParseEvent(events[i],&s->pointer);
+                        if(r==B2LSecTsUpdated){
+                            ++s->updateCount;
+                            b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
+                        }else if((events[i][0]&3)==0&&s->rawLogs<8){
+                            ++s->rawLogs;
+                            b2l_diag_record("B2L TOUCH RAW: where=bulk%u result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
+                                i,(int)r,events[i][0],events[i][1],events[i][2],events[i][3],events[i][4],events[i][5],events[i][6],events[i][7],
+                                B2LSecTsRemainingEvents(events[i]));
+                        }
                     }
                 }
             }
@@ -287,11 +316,12 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
     if(work>s->maxPollWorkUS)s->maxPollWorkUS=work;
     if(end-s->lastDiagnostic>=10000000){
         s->lastDiagnostic=end;
-        b2l_diag_record("B2L INPUT PERF: sec=%llu polls=%llu wire=%llu updates=%llu bulk=%llu max_pending=%u transfer_failures=%llu max_gap_us=%llu max_work_us=%llu max_transfer_us=%llu bus_us=%llu ids=%llu,%llu,%llu,%llu enabled=%d init_attempts=%u init_pending=%d\n",
+        b2l_diag_record("B2L INPUT PERF: sec=%llu polls=%llu wire=%llu updates=%llu bulk=%llu max_pending=%u clears=%u transfer_failures=%llu max_gap_us=%llu max_work_us=%llu max_transfer_us=%llu bus_us=%llu ids=%llu,%llu,%llu,%llu status=%llu,%llu,%llu,%llu,%llu enabled=%d init_attempts=%u init_pending=%d\n",
             end/1000000,s->pollCount,s->eventCount,s->updateCount,s->bulkCount,
-            s->maxPending,s->transferFailures,s->maxPollGapUS,s->maxPollWorkUS,
+            s->maxPending,s->clears,s->transferFailures,s->maxPollGapUS,s->maxPollWorkUS,
             s->maxTransferUS,s->transferTimeUS,
             s->idCounts[0],s->idCounts[1],s->idCounts[2],s->idCounts[3],
+            s->statusCounts[0],s->statusCounts[1],s->statusCounts[2],s->statusCounts[3],s->statusCounts[4],
             s->touch,s->initAttempts,s->initPending);
         s->maxPending=0;s->maxPollGapUS=0;s->maxPollWorkUS=0;s->maxTransferUS=0;
     }

@@ -100,5 +100,11 @@ B2LSecTsRemainingEvents (
     return 0;
   }
 
-  return Event[7] & 0x3F;
+  /*
+   * y771 (drivers/input/touchscreen/sec_ts/y771/sec_ts.h) packs byte 7 as
+   * left_event:5, max_energy_flag:1, ttype_1_0:2.  Only the low five bits
+   * are the count; bit 5 is the max-energy flag and must not turn a
+   * remaining count of 0 into 32.
+   */
+  return Event[7] & 0x1F;
 }
