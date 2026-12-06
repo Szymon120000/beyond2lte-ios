@@ -330,12 +330,21 @@ The library reaches the phone in one of two ways:
   `build-gpu-library.py`, run `scripts/build-gles.py --payload`: it writes
   `bsd/kern/b2l_gles_payload.h` into the XNU tree, and the kernel built next
   publishes the library as `/usr/local/lib/libb2l-gles-<hash>.dylib` beside
-  the translator's. The kernel grows by the size of the library. A kernel
-  built without that header carries no library.
+  the translator's. The kernel grows by the size of the array, which is the
+  library padded with zeroes to `PAYLOAD_RESERVE` (20 MiB, still 9.9 MiB
+  inside the 55 MiB BOOT partition). A kernel built without that header
+  carries no library.
 - **In the root image**: `scripts/prepare-ios-root.py --gles-library
   out/gles/ios/libb2l-gles.dylib` copies it to
   `/usr/local/lib/libb2l-gles.dylib`. A kernel without a payload uses this
   copy if root owns it and nobody else can write it.
+
+The fixed array size is what makes the fast iteration loop possible: a
+library rebuilt after a userspace-only change fits the same array, and
+`b2l-overnight/repack_gles.py --boot ... --library ...` rewrites the dylib
+in an already packaged boot.img (the dyld cache tag in the two path strings
+and the manifest are rewritten with it). No XNU/UEFI/BOOT build is needed
+for a library that fits; a change to the kernel itself still needs one.
 
 ## Verification
 
