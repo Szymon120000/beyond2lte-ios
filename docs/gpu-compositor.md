@@ -300,6 +300,11 @@ Fallback, in order:
   does not match, the GPU client does not open, Mesa does not start, or a
   self-test fails: the software context stays. The translator stood down when
   it saw the library, so this case is the plain CPU path.
+- The prepared root's text is precompiled
+  ([ARM64e -> ARM64](arm64e-precompile.md)): a pointer-authentication
+  instruction at a wrapped entry has become a NOP. The profile records both
+  the cache's word and the precompiled one, and the library accepts either;
+  the hook replays the precompiled form.
 - backboardd dies with the GLES context in use: the kernel offers the library
   to the first backboardd of a boot only. The restarted one gets the
   translator as before.

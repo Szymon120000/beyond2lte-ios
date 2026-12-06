@@ -53,15 +53,16 @@ typedef unsigned long b2l_uinteger;      /* Objective-C's NSUInteger, without Fo
 #define STR(x)                          XSTR(x)
 
 /*
- * A wrapped function's first four instructions, then on into the rest of it:
- * the way to call the original. The instructions are checked to be movable
- * when the profile is generated.
+ * A wrapped function's first four instructions in the form the prepared root
+ * actually executes (the offline precompiler's, see docs/arm64e-precompile.md),
+ * then on into the rest of it: the way to call the original. Both forms are
+ * checked to be movable when the profile is generated.
  */
 #define ORIGINAL(name, NAME) \
 	uint64_t b2l_ca_resume_##name; \
 	__asm__(".text\n.p2align 2\n.globl _b2l_ca_original_" #name "\n_b2l_ca_original_" #name ":\n" \
-	    " .long " STR(B2L_CA_##NAME##_W0) "\n .long " STR(B2L_CA_##NAME##_W1) "\n" \
-	    " .long " STR(B2L_CA_##NAME##_W2) "\n .long " STR(B2L_CA_##NAME##_W3) "\n" \
+	    " .long " STR(B2L_CA_##NAME##_DEV_W0) "\n .long " STR(B2L_CA_##NAME##_DEV_W1) "\n" \
+	    " .long " STR(B2L_CA_##NAME##_DEV_W2) "\n .long " STR(B2L_CA_##NAME##_DEV_W3) "\n" \
 	    " adrp x16, _b2l_ca_resume_" #name "@PAGE\n ldr x16, [x16, _b2l_ca_resume_" #name "@PAGEOFF]\n br x16\n")
 
 ORIGINAL(sw_renderer, SW_RENDERER);
@@ -445,7 +446,7 @@ swap_begin_hook(void *framebuffer, void *argument)
 }
 
 static bool
-patch(uint64_t address, const uint32_t *words, void *hook, uint64_t *resume)
+patch(uint64_t address, const uint32_t *words, const uint32_t *device_words, void *hook, uint64_t *resume)
 {
 	uint32_t *target = (uint32_t *)(address + slide);
 	vm_address_t page = (vm_address_t)target & ~(vm_address_t)(vm_page_size - 1);
@@ -454,7 +455,7 @@ patch(uint64_t address, const uint32_t *words, void *hook, uint64_t *resume)
 	const vm_size_t length = ((vm_address_t)target + sizeof(jump) - page + vm_page_size - 1) &
 	    ~(vm_size_t)(vm_page_size - 1);
 
-	if (memcmp(target, words, 16) != 0) {
+	if (memcmp(target, words, 16) != 0 && memcmp(target, device_words, 16) != 0) {
 		return false;
 	}
 	*resume = (uint64_t)(target + 4);
@@ -472,10 +473,26 @@ b2l_gles_start(void)
 	static const uint8_t expected[16] = B2L_CA_CACHE_UUID;
 	static const uint32_t sw_renderer_words[4] = { B2L_CA_SW_RENDERER_W0, B2L_CA_SW_RENDERER_W1,
 		B2L_CA_SW_RENDERER_W2, B2L_CA_SW_RENDERER_W3 };
+	static const uint32_t sw_renderer_device_words[4] = { B2L_CA_SW_RENDERER_DEV_W0,
+		B2L_CA_SW_RENDERER_DEV_W1, B2L_CA_SW_RENDERER_DEV_W2, B2L_CA_SW_RENDERER_DEV_W3 };
 	static const uint32_t push_surface_words[4] = { B2L_CA_PUSH_SURFACE_W0, B2L_CA_PUSH_SURFACE_W1,
 		B2L_CA_PUSH_SURFACE_W2, B2L_CA_PUSH_SURFACE_W3 };
+	static const uint32_t push_surface_device_words[4] = { B2L_CA_PUSH_SURFACE_DEV_W0,
+		B2L_CA_PUSH_SURFACE_DEV_W1, B2L_CA_PUSH_SURFACE_DEV_W2, B2L_CA_PUSH_SURFACE_DEV_W3 };
 	static const uint32_t swap_begin_words[4] = { B2L_CA_SWAP_BEGIN_W0, B2L_CA_SWAP_BEGIN_W1,
 		B2L_CA_SWAP_BEGIN_W2, B2L_CA_SWAP_BEGIN_W3 };
+	static const uint32_t swap_begin_device_words[4] = { B2L_CA_SWAP_BEGIN_DEV_W0,
+		B2L_CA_SWAP_BEGIN_DEV_W1, B2L_CA_SWAP_BEGIN_DEV_W2, B2L_CA_SWAP_BEGIN_DEV_W3 };
+	const struct {
+		const char *name;
+		uint64_t address;
+		const uint32_t *cache;
+		const uint32_t *device;
+	} entries[] = {
+		{ "sw_renderer", B2L_CA_SW_RENDERER, sw_renderer_words, sw_renderer_device_words },
+		{ "push_surface", B2L_CA_PUSH_SURFACE, push_surface_words, push_surface_device_words },
+		{ "swap_begin", B2L_CA_SWAP_BEGIN, swap_begin_words, swap_begin_device_words },
+	};
 	uuid_t uuid;
 	bool found = false;
 
@@ -497,16 +514,24 @@ b2l_gles_start(void)
 		b2l_drm_logf("hook: QuartzCore is not loaded; nothing patched");
 		return;
 	}
-	/* All three or none: check every entry before changing the first. */
-	if (memcmp((void *)(B2L_CA_SW_RENDERER + slide), sw_renderer_words, 16) != 0 ||
-	    memcmp((void *)(B2L_CA_PUSH_SURFACE + slide), push_surface_words, 16) != 0 ||
-	    memcmp((void *)(B2L_CA_SWAP_BEGIN + slide), swap_begin_words, 16) != 0) {
-		b2l_drm_logf("hook: QuartzCore's entry instructions differ; nothing patched");
-		return;
+	/* All three or none: check every entry before changing the first. The
+	 * cache's own words and the prepared root's precompiled form are both
+	 * accepted; the hook replays the precompiled form. */
+	for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+		const uint32_t *live = (const uint32_t *)(entries[i].address + slide);
+
+		if (memcmp(live, entries[i].cache, 16) != 0 && memcmp(live, entries[i].device, 16) != 0) {
+			b2l_drm_logf("hook: %s entry instructions differ (live %08x, cache %08x, device %08x);"
+			    " nothing patched", entries[i].name, live[0], entries[i].cache[0], entries[i].device[0]);
+			return;
+		}
 	}
-	if (!patch(B2L_CA_PUSH_SURFACE, push_surface_words, push_surface_hook, &b2l_ca_resume_push_surface) ||
-	    !patch(B2L_CA_SWAP_BEGIN, swap_begin_words, swap_begin_hook, &b2l_ca_resume_swap_begin) ||
-	    !patch(B2L_CA_SW_RENDERER, sw_renderer_words, sw_renderer_hook, &b2l_ca_resume_sw_renderer)) {
+	if (!patch(B2L_CA_PUSH_SURFACE, push_surface_words, push_surface_device_words, push_surface_hook,
+	        &b2l_ca_resume_push_surface) ||
+	    !patch(B2L_CA_SWAP_BEGIN, swap_begin_words, swap_begin_device_words, swap_begin_hook,
+	        &b2l_ca_resume_swap_begin) ||
+	    !patch(B2L_CA_SW_RENDERER, sw_renderer_words, sw_renderer_device_words, sw_renderer_hook,
+	        &b2l_ca_resume_sw_renderer)) {
 		/* The two patched first only pass through while there is no GLES
 		 * context, so a failure part way leaves the window server as it was. */
 		b2l_drm_logf("hook: could not patch QuartzCore");

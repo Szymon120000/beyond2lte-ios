@@ -39,4 +39,14 @@ assert gen.is_call(0xd63f091f)
 for word in (0xd65f03c0, 0xd69f03e0, 0xd503201f, 0xa90157f6, 0xf941da88):
     assert not gen.is_call(word)
 
+# The prepared root runs precompiled text (docs/arm64e-precompile.md), so the
+# profile records both the cache's entry words and the form b2l_nc_native
+# writes; the hook accepts either. All three wrapped functions start PACIBSP.
+assert gen.device_word(0xd503237f) == 0xd503201f   # PACIBSP -> NOP
+assert gen.device_word(0xd503233f) == 0xd503201f   # PACIASP -> NOP
+assert gen.device_word(0xd65f0bff) == 0xd65f03c0   # RETAA -> RET
+assert gen.device_word(0xd63f081f) == 0xd63f0000   # BLRAAZ x0 -> BLR x0
+assert gen.device_word(0xd10103ff) == 0xd10103ff   # SUB SP, unchanged
+assert gen.device_word(0xa90157f6) == 0xa90157f6   # STP, unchanged
+
 print('gen-gles-tables call decoding tests passed')

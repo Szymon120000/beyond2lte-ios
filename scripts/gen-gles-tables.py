@@ -286,6 +286,37 @@ def uses_scratch(word):
     return any(((word >> shift) & 31) in (16, 17) for shift in (0, 5, 10, 16))
 
 
+def device_word(word):
+    """The word the offline precompiler writes for `word` in a prepared root.
+
+    Mirrors common/cache/b2l_cache_core.c's b2l_nc_native(). The phone runs
+    the precompiled text (docs/arm64e-precompile.md), so the entry instructions
+    it sees are these, not the cache's: PACIASP/PACIBSP and the rest of the
+    pointer-authentication group have become NOP. The cache's own word is kept
+    too, so the library also matches a root prepared with the observed-
+    instruction cache instead.
+    """
+    if ((word & 0xffffe000) == 0xdac10000 or
+            (word & 0xffffe3e0) == 0xdac123e0 or
+            (word & 0xffffffe0) in (0xdac143e0, 0xdac147e0)):
+        return 0xd503201f
+    if word in (0xd50320ff, 0xd503211f, 0xd503215f, 0xd503219f, 0xd50321df,
+                0xd503231f, 0xd503233f, 0xd503235f, 0xd503237f,
+                0xd503239f, 0xd50323bf, 0xd50323df, 0xd50323ff):
+        return 0xd503201f
+    if word in (0xd65f0bff, 0xd65f0fff):
+        return 0xd65f03c0
+    if ((word & 0xfffff800) in (0xd71f0800, 0xd73f0800) or
+            (word & 0xfffff81f) in (0xd61f081f, 0xd63f081f)):
+        register = (word >> 5) & 31
+        if register == 31:
+            return word
+        return (0xd63f0000 if word & 0x200000 else 0xd61f0000) | (register << 5)
+    if (word & 0x3ffffc00) == 0x38bfc000:
+        return (word & 0xc00003ff) | 0x08dffc00
+    return word
+
+
 def ldr_x(word):
     """LDR Xt, [Xn, #imm] -> (t, n, imm) or None."""
     return (word & 31, (word >> 5) & 31, ((word >> 10) & 0xfff) * 8) if word & 0xffc00000 == 0xf9400000 else None
@@ -578,9 +609,14 @@ def write_profile(output, cache_argument, index, implemented, allow_missing):
              f'#define B2L_CA_QUARTZCORE {profile.image:#x}ull', '']
     for key in Profile.HOOKED:
         words = profile.entry_words(key)
+        device = [device_word(word) for word in words]
         lines.append(f'#define B2L_CA_{key.upper()} {profile.address[key]:#x}ull')
         for i, word in enumerate(words):
             lines.append(f'#define B2L_CA_{key.upper()}_W{i} 0x{word:08x}')
+        # The same instructions after the offline precompiler (b2l_nc_native):
+        # the prepared root's text, and what the hook replays.
+        for i, word in enumerate(device):
+            lines.append(f'#define B2L_CA_{key.upper()}_DEV_W{i} 0x{word:08x}')
     lines += ['', f"#define B2L_CA_GLES_NEW_CONTEXT {profile.address['gles_new_context']:#x}ull",
               f"#define B2L_CA_TRACK_SURFACE {profile.address['track_surface']:#x}ull",
               f'#define B2L_CA_GLES_API {profile.gles_api()}',
