@@ -156,13 +156,21 @@ def sdk_path(name):
     return subprocess.check_output(['xcrun', '--sdk', name, '--show-sdk-path'], text=True).strip()
 
 
+def sdk_version(name):
+    return subprocess.check_output(['xcrun', '--sdk', name, '--show-sdk-version'], text=True).strip()
+
+
 def machine_files(out, target):
     """meson native/cross description for the target."""
     quoted = lambda items: '[' + ', '.join(repr(str(i)) for i in items) + ']'
     path = out / f'{target}.ini'
     if target == 'ios':
         sdk = sdk_path('iphoneos')
-        link = ['-target', 'arm64e-apple-ios26.0', '-isysroot', sdk]
+        # The hosted runner may have an older iPhoneOS SDK than the phone's
+        # iOS 26; build against whatever is installed, as build-gpu-library.py
+        # does. The CA profile still comes from the phone's own shared cache.
+        version = sdk_version('iphoneos')
+        link = ['-target', f'arm64e-apple-ios{version}', '-isysroot', sdk]
         # As b2l-gpu.dylib: pointer authentication would trap into the kernel
         # emulator on every call. (The driver refuses these when only linking.)
         flags = link + PTRAUTH_OFF
@@ -261,10 +269,24 @@ def main():
     ap.add_argument('--cache', type=pathlib.Path,
                     help='root of the iOS userspace for scripts/gen-gles-tables.py (see there)')
     ap.add_argument('--payload', action='store_true')
+    ap.add_argument('--payload-only', action='store_true',
+                    help='publish an already built --target ios library as the kernel payload')
     ap.add_argument('--xnu', type=pathlib.Path, default=ROOT / 'xnu')
     a = ap.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+
+    # CI builds the library while the shared cache is available and publishes
+    # it later, after prepare-xnu.sh has created the tree. Keep that second
+    # step from fetching Mesa or re-reading the cache.
+    if a.payload_only:
+        if a.target != 'ios':
+            raise SystemExit('--payload-only needs --target ios')
+        library = out / 'ios/libb2l-gles.dylib'
+        if not library.exists():
+            raise SystemExit(f'{library} is missing: build --target ios first')
+        payload(library, a.xnu)
+        return
 
     mesa = unpack(out, MESA, fetch(out, MESA), patches=True)
     libdrm = unpack(out, LIBDRM, fetch(out, LIBDRM), patches=False)

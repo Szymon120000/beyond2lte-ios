@@ -11,6 +11,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_gles:
+        description: "Build the GLES compositor library from the IPSW shared cache and put it in BOOT"
+        required: false
+        type: boolean
+        default: false
       enable_touch:
         description: "Enable B2LTouchDxe in firmware profile"
         type: boolean
@@ -64,7 +69,7 @@ jobs:
           # Do not run `brew update`: it stalled for two hours on the Intel
           # runner and the job was killed in this step before compiling.
           set -euo pipefail
-          for f in llvm lld nasm acpica rsync jq pigz; do
+          for f in llvm lld nasm acpica rsync jq pigz ninja pkg-config bison flex; do
             echo "::group::brew install $f"
             /usr/bin/time -p brew install "$f" || /usr/bin/time -p brew install "$f"
             echo "::endgroup::"
@@ -454,6 +459,57 @@ jobs:
           echo "iPhoneOS SDK $SDKVER"
           python3 scripts/build-gpu-library.py --target "arm64e-apple-ios$SDKVER"
           test -s xnu/bsd/kern/b2l_gpu_payload.h
+
+      # libb2l-gles: Core Animation's GLES renderer on the Mali
+      # (docs/gpu-compositor.md). gen-gles-tables needs the same 23G90 shared
+      # cache the phone runs, so this reads only SystemOS out of the IPSW
+      # instead of building the whole 32 GB userspace image. The library goes
+      # into BOOT as a kernel payload; the root is untouched.
+      - name: Build GLES compositor library and kernel payload
+        if: ${{ inputs.build_gles == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-gles]')) }}
+        env:
+          IPSW_URL: ${{ secrets.IPSW_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/ipsw out/gles/cache
+          if [[ -z "${IPSW_URL:-}" ]]; then
+            IPSW_URL="$(python3 scripts/ci-prepare-ipsw.py resolve-url --build 23G90 --version 26.6.2)"
+          fi
+          MANIFEST_JSON="$(python3 scripts/ci-prepare-ipsw.py manifest "$IPSW_URL")"
+          SYSOS_ENTRY="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["SystemOS"])' "$MANIFEST_JSON")"
+          WORK="out/ipsw/gles-src"
+          rm -rf "$WORK"; mkdir -p "$WORK"
+          RAW="$(python3 scripts/ci-prepare-ipsw.py extract "$IPSW_URL" "$SYSOS_ENTRY" "$WORK")"
+          if [[ "$RAW" == *.aea ]]; then
+            ipsw fw aea "$RAW" -o "$WORK"
+            rm -f "$RAW"
+            DMG="$(find "$WORK" -maxdepth 2 -name '*.dmg' | head -n 1)"
+          else
+            DMG="$RAW"
+          fi
+          test -f "$DMG"
+          MNT="$(mktemp -d)"
+          trap 'hdiutil detach "$MNT" -force 2>/dev/null || true; rm -rf "$WORK"' EXIT
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -readonly -owners on \
+            || hdiutil attach -imagekey diskimage-class=CRawDiskImage "$DMG" \
+                 -mountpoint "$MNT" -nobrowse -readonly -owners on
+          DYLDCACHE="$MNT/System/Library/Caches/com.apple.dyld"
+          if [[ ! -d "$DYLDCACHE" ]]; then
+            DYLDCACHE="$(find "$MNT" -type d -name com.apple.dyld | head -n 1)"
+          fi
+          test -d "$DYLDCACHE"
+          cp "$DYLDCACHE"/dyld_shared_cache_arm64e* out/gles/cache/
+          hdiutil detach "$MNT"
+          trap - EXIT
+          rm -rf "$WORK"
+          test -f out/gles/cache/dyld_shared_cache_arm64e
+          # The local-symbol table is required to find QuartzCore's functions.
+          test -f out/gles/cache/dyld_shared_cache_arm64e.symbols
+          df -h
+          python3 scripts/build-gles.py --target ios --cache out/gles/cache \
+            --jobs "${BUILD_JOBS:-4}" --payload
+          test -s out/gles/ios/libb2l-gles.dylib
+          test -s xnu/bsd/kern/b2l_gles_payload.h
 
       - name: Build AvailabilityVersions and libfirehose_kernel dependencies
         run: |
