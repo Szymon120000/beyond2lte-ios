@@ -301,6 +301,11 @@ jobs:
             python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("actions",None); print(json.dumps(d,indent=2))' out/ipsw/prepare-root-report.json
             sudo python3 scripts/prepare-ios-root.py "$MNT_DST" --verify
             sudo python3 scripts/ci-prepare-ipsw.py verify-root "$MNT_DST"
+
+            # Precompile ARM64e -> ARM64 so the loader's b2l_precompiled=1 has matching code.
+            scripts/build-precompile.sh
+            sudo out/b2l-precompile --write --pacga-trampolines "$MNT_DST"
+            sudo out/b2l-precompile --verify --pacga-trampolines "$MNT_DST"
             df -h "$MNT_DST"
 
             sync
