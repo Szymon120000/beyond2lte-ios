@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Enable iOS Reachability (one-hand mode) on a beyond2lte iOS install.
+"""Seed iOS Reachability (one-hand mode) into the MobileGestalt cache.
 
 SpringBoard only installs its bottom-edge Reachability gesture when
 MobileGestalt answers true for UIReachability.  The port regenerates the
@@ -13,6 +13,11 @@ com.apple.MobileGestalt.plist through the catalog B-tree, and adds the
 UIReachability answer to CacheExtra.  The plist is padded back to its exact
 original length, so the catalog and every other on-disk structure stay
 untouched.
+
+**The answer does not survive a boot.**  Native MobileGestalt rewrote the
+cache during the next boot after the 2026-12-06 verified write and removed
+the key again (docs/reachability.md).  Use this as a same-boot probe until a
+fix above the cache exists.
 
 Dry run by default.  --write performs the one-block write and verifies it by
 reading the file back.  A full copy of the original allocation is kept next
@@ -322,7 +327,9 @@ def main():
     print(f"verified: {sha256(verified)} is stored")
     print(f"backup: {backup}")
     print(f"receipt: {receipt_path}")
-    print("reboot into iOS to use Reachability; do not restore unless needed")
+    print("warning: native MobileGestalt rewrote this cache at the next boot on "
+          "2026-12-06 (docs/reachability.md); treat this as a same-boot probe, "
+          "not a persistent enable")
 
 
 if __name__ == "__main__":

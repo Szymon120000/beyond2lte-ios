@@ -50,7 +50,43 @@ The answer is read at the next iOS boot.  After booting:
    area); the top half of the UI moves down.  Tap the empty area or swipe up
    to dismiss.
 
-If the row is still missing, the cache was regenerated after the edit; check
+If the row is still missing, the cache was rewritten after the edit; check
 that the receipt's `patched_sha256` is still the file's first `logical`
-bytes and that the backup name is still
-`com.apple.MobileGestalt.b2l-before-profile-v2.plist`.
+bytes.  On 2026-12-06 it was not: see below.
+
+## On-device result: the edit does not persist
+
+The first boot after a verified write (phone 2, `R58M414W7EV`) undid it.
+Read back through TWRP with the phone quiescent:
+
+| | current cache | `...b2l-before-profile-v2.plist` |
+| --- | --- | --- |
+| file id | 512547 | 486199 |
+| created / modified | 2026-12-06T18:10:16Z | 2026-12-06T15:39:44Z |
+| bytes / extents | 8250, `[(5998989,3)]` | 8250, `[(6029464,3)]` |
+| SHA-256 | `0fd3933d…` | `0fd3933d…` |
+| `CacheExtra` | 38 entries, no `m4UsCAgXhbdnwLebiyKMiw` | same |
+
+The patch was written at 18:06:46Z and verified.  At 18:10:16Z, during the
+next boot, the file was written again through HFS+ (the raw-block patch does
+not update the catalog's modification time) and the key was gone.  The
+kernel's one-time transition did not run: the log says
+`B2L PROFILE: MobileGestalt refresh error=0`, not the "backed up" line.
+
+So the cache is not a file the port can edit between boots.  The kernel guard
+only stops *the kernel* from invalidating it once; native MobileGestalt still
+owns the answers and rewrites a cache it considers stale.  The patch tool is
+still a valid way to put an answer in place for a same-boot investigation
+(e.g. from a root shell, with MobileGestalt restarted), but it cannot enable
+Reachability after a reboot.
+
+A fix has to sit above the cache:
+
+- find the `SBReachabilityDomain` defaults key that backs
+  `allowOnAllDevices` and set it in `com.apple.springboard` (the property
+  names and keys are in SpringBoard's cstrings: `allowReachability` maps to
+  `SBReachabilityEnabled`, `reallyDisableReachability` to
+  `SBReallyDisableReachability`), or
+- teach libMobileGestalt/SpringBoard to answer `UIReachability` for this
+  device, in the root image, where a signed-system change already lives.
+

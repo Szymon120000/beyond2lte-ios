@@ -312,6 +312,14 @@ scripts/build-gles.py --target host        # for the tests, a few minutes
 scripts/build-gles.py                      # arm64e, out/gles/ios/libb2l-gles.dylib
 ```
 
+In CI, dispatch the workflow with `build_gles=true` (or put `[build-gles]` in
+a push message).  That path does not build the 32 GB userspace image: it
+extracts only `SystemOS` from the 23G90 IPSW, copies the whole shared cache
+and its `.symbols` table to `out/gles/cache`, and runs
+`build-gles.py --target ios --cache out/gles/cache --payload`.  The library
+uses the installed iPhoneOS SDK version, so an older runner SDK is fine.
+`--payload-only` publishes a library built earlier in the same run.
+
 The first run fetches Mesa and libdrm, and reads the shared cache out of
 `out/ipsw/ios26-userdata.hfs.img` (6 GB, once). `--out` moves the work
 directory, which is worth doing when the repository is on a slow volume.
