@@ -34,6 +34,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 #include <uuid/uuid.h>
 
 #include "b2l_drm.h"
@@ -345,8 +346,14 @@ make_gles_context(void)
 static void *
 sw_renderer_hook(void *server)
 {
+	static bool reported;
 	const bool creating = FIELD(server, B2L_CA_SERVER_RENDERER, void *) == NULL;
 	void *renderer = b2l_ca_original_sw_renderer(server);
+
+	if (!reported) {
+		reported = true;
+		b2l_drm_logf("hook: sw_renderer called for server %p, creating=%d renderer=%p", server, creating, renderer);
+	}
 
 	if (!creating || attempted) {
 		return renderer;
@@ -456,6 +463,7 @@ b2l_gles_start(void)
 	uuid_t uuid;
 	bool found = false;
 
+	b2l_drm_logf("hook: library constructor running in pid %d", getpid());
 	if (!_dyld_get_shared_cache_uuid(uuid) || memcmp(uuid, expected, 16) != 0) {
 		b2l_drm_logf("hook: not the shared cache this library was built for; nothing patched");
 		return;

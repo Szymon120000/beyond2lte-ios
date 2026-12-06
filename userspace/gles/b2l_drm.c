@@ -63,6 +63,12 @@ now_ns(void)
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/* The IOKit backend can reach the kernel's diag log before the device is
+ * open: kB2LMaliBoLog is handled before the client-open check. Host builds
+ * link no such function, so the weak reference stays NULL there. Returns
+ * nonzero when the line reached the kernel. */
+extern int b2l_iokit_early_log(const char *text) __attribute__((weak));
+
 void
 b2l_drm_logf(const char *format, ...)
 {
@@ -76,8 +82,13 @@ b2l_drm_logf(const char *format, ...)
 		dev.backend.log(dev.backend.ctx, text);
 		return;
 	}
-	/* No device yet: keep the first lines for its log, and say it here. */
+	/* No device yet: say it here, and send it to the kernel when the backend
+	 * can, so a constructor that stops before opening the GPU still leaves a
+	 * trace. Only lines that could not be sent are replayed on open. */
 	fprintf(stderr, "b2l-gles: %s\n", text);
+	if (b2l_iokit_early_log != NULL && b2l_iokit_early_log(text)) {
+		return;
+	}
 	pthread_mutex_lock(&dev.lock);
 	if (dev.early_count < B2L_DRM_EARLY_LINES) {
 		snprintf(dev.early[dev.early_count++], B2L_MALI_MAX_LOG, "%s", text);

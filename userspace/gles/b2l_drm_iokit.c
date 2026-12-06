@@ -193,6 +193,33 @@ iokit_log(void *ctx, const char *text)
 	IOConnectCallMethod(connection, kB2LMaliBoLog, NULL, 0, text, strlen(text), NULL, NULL, NULL, NULL);
 }
 
+/*
+ * A line from before the GPU device is open (b2l_drm.c). The kernel handles
+ * kB2LMaliBoLog before it opens the buffer-object client, so this reaches the
+ * diag log without taking the GPU. Used by every b2l_drm_logf() until
+ * b2l_drm_open() replaces it with the device's own log.
+ */
+__attribute__((used)) int
+b2l_iokit_early_log(const char *text)
+{
+	if (connection == MACH_PORT_NULL) {
+		io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("B2LMali"));
+
+		if (service == MACH_PORT_NULL) {
+			return 0;
+		}
+		if (IOServiceOpen(service, mach_task_self(), B2L_MALI_CLIENT_BO, &connection) != KERN_SUCCESS) {
+			connection = MACH_PORT_NULL;
+		}
+		IOObjectRelease(service);
+		if (connection == MACH_PORT_NULL) {
+			return 0;
+		}
+	}
+	return IOConnectCallMethod(connection, kB2LMaliBoLog, NULL, 0, text, strlen(text), NULL, NULL, NULL, NULL)
+	    == KERN_SUCCESS;
+}
+
 static void
 iokit_close(void *ctx)
 {
