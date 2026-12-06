@@ -422,6 +422,12 @@ push_surface_hook(void *context, void *surface, uintptr_t a, uintptr_t b, uintpt
 static uintptr_t
 swap_begin_hook(void *framebuffer, void *argument)
 {
+	static bool reported;
+
+	if (!reported) {
+		reported = true;
+		b2l_drm_logf("hook: swap_begin called, GLES context %s", gles_context != NULL ? "in use" : "not in use");
+	}
 	if (gles_context != NULL) {
 		b2l_eagl_finish(eagl);
 	}

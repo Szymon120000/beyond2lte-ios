@@ -199,6 +199,8 @@ iokit_log(void *ctx, const char *text)
  * diag log without taking the GPU. Used by every b2l_drm_logf() until
  * b2l_drm_open() replaces it with the device's own log.
  */
+int b2l_iokit_early_log(const char *text);
+
 __attribute__((used)) int
 b2l_iokit_early_log(const char *text)
 {
