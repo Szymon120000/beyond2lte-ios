@@ -263,8 +263,9 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		    result[(8 * SIZE + 31) * 4 + 1], result[(8 * SIZE + 31) * 4 + 2], result[(8 * SIZE + 31) * 4 + 3],
 		    result[(8 * SIZE + 32) * 4], result[(8 * SIZE + 32) * 4 + 1], result[(8 * SIZE + 32) * 4 + 2],
 		    result[(8 * SIZE + 32) * 4 + 3]);
-		failed = 6;
-		goto out;
+		if (!failed) {
+			failed = 6;
+		}
 	}
 	/* The blend quads: texel (255,0,0,255) times colour
 	 * (255,255,255,128)/255 is (255,0,0,128); source-over meets the green
@@ -276,8 +277,9 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		    result[(48 * SIZE + 8) * 4], result[(48 * SIZE + 8) * 4 + 1], result[(48 * SIZE + 8) * 4 + 2],
 		    result[(48 * SIZE + 8) * 4 + 3], result[(48 * SIZE + 56) * 4], result[(48 * SIZE + 56) * 4 + 1],
 		    result[(48 * SIZE + 56) * 4 + 2], result[(48 * SIZE + 56) * 4 + 3]);
-		failed = 8;
-		goto out;
+		if (!failed) {
+			failed = 8;
+		}
 	}
 
 	/* 5: a clear honours the scissor box. Black everywhere, then red only
@@ -307,7 +309,9 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		    result[(48 * SIZE + 56) * 4 + 1], result[(48 * SIZE + 56) * 4 + 2], result[(48 * SIZE + 56) * 4 + 3],
 		    result[(8 * SIZE + 56) * 4], result[(8 * SIZE + 56) * 4 + 1], result[(8 * SIZE + 56) * 4 + 2],
 		    result[(8 * SIZE + 56) * 4 + 3]);
-		failed = 10;
+		if (!failed) {
+			failed = 10;
+		}
 	}
 out:
 	/* Leave the context as it was found. */
