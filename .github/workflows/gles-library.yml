@@ -1,0 +1,123 @@
+name: Build libb2l-gles
+
+# A dylib-only build, for iterating on the userspace library without rebuilding
+# XNU, UEFI and the BOOT image.  The result can be dropped into an already
+# packaged boot.img with b2l-overnight/repack_gles.py, as long as it fits the
+# kernel's compiled payload array.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label to build on (hosted macOS runners are capacity-starved)"
+        required: false
+        type: string
+        default: macos-15-intel
+
+jobs:
+  gles:
+    name: Build the GLES compositor library
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout beyond2lte-ios
+        uses: actions/checkout@v4
+
+      - name: Set up workspace paths and environment
+        run: |
+          mkdir -p out/gles
+          echo "BUILD_JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+
+      - name: Cache Homebrew bottle downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: b2l-brew-dl-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Install toolchain dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          set -euo pipefail
+          for f in llvm lld nasm acpica rsync jq pigz ninja pkg-config bison flex; do
+            echo "::group::brew install $f"
+            /usr/bin/time -p brew install "$f" || /usr/bin/time -p brew install "$f"
+            echo "::endgroup::"
+          done
+          echo "::group::brew install blacktop/tap/ipsw"
+          brew trust blacktop/tap || true
+          /usr/bin/time -p brew install --cask blacktop/tap/ipsw \
+            || /usr/bin/time -p brew install blacktop/tap/ipsw
+          vendor/bin/ipsw version 2>/dev/null || ipsw version
+          echo "::endgroup::"
+          brew link --overwrite --force llvm lld >/dev/null 2>&1 || true
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          LLD_PREFIX="$(brew --prefix lld)"
+          mkdir -p out/llvm-bin
+          ln -sf "$LLVM_PREFIX/bin/"* out/llvm-bin/
+          ln -sf "$LLD_PREFIX/bin/lld-link" out/llvm-bin/lld-link
+          ln -sf "$LLD_PREFIX/bin/ld.lld" out/llvm-bin/ld.lld
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/out/llvm-bin" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/out/llvm-bin" >> "$GITHUB_PATH"
+
+      - name: Verify Xcode SDKs
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Free runner disk space for the IPSW extraction
+        run: |
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet /opt/homebrew/Caches
+          df -h
+
+      - name: Build GLES compositor library
+        env:
+          IPSW_URL: ${{ secrets.IPSW_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/ipsw out/gles/cache
+          if [[ -z "${IPSW_URL:-}" ]]; then
+            IPSW_URL="$(python3 scripts/ci-prepare-ipsw.py resolve-url --build 23G90 --version 26.6.2)"
+          fi
+          MANIFEST_JSON="$(python3 scripts/ci-prepare-ipsw.py manifest "$IPSW_URL")"
+          SYSOS_ENTRY="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["SystemOS"])' "$MANIFEST_JSON")"
+          WORK="out/ipsw/gles-src"
+          rm -rf "$WORK"; mkdir -p "$WORK"
+          RAW="$(python3 scripts/ci-prepare-ipsw.py extract "$IPSW_URL" "$SYSOS_ENTRY" "$WORK")"
+          if [[ "$RAW" == *.aea ]]; then
+            ipsw fw aea "$RAW" -o "$WORK"
+            rm -f "$RAW"
+            DMG="$(find "$WORK" -maxdepth 2 -name '*.dmg' | head -n 1)"
+          else
+            DMG="$RAW"
+          fi
+          test -f "$DMG"
+          MNT="$(mktemp -d)"
+          trap 'hdiutil detach "$MNT" -force 2>/dev/null || true; rm -rf "$WORK"' EXIT
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -readonly -owners on \
+            || hdiutil attach -imagekey diskimage-class=CRawDiskImage "$DMG" \
+                 -mountpoint "$MNT" -nobrowse -readonly -owners on
+          DYLDCACHE="$MNT/System/Library/Caches/com.apple.dyld"
+          if [[ ! -d "$DYLDCACHE" ]]; then
+            DYLDCACHE="$(find "$MNT" -type d -name com.apple.dyld | head -n 1)"
+          fi
+          test -d "$DYLDCACHE"
+          cp "$DYLDCACHE"/dyld_shared_cache_arm64e* out/gles/cache/
+          hdiutil detach "$MNT"
+          trap - EXIT
+          rm -rf "$WORK"
+          test -f out/gles/cache/dyld_shared_cache_arm64e
+          test -f out/gles/cache/dyld_shared_cache_arm64e.symbols
+          python3 scripts/build-gles.py --target ios --cache out/gles/cache --jobs "${BUILD_JOBS:-4}"
+          test -s out/gles/ios/libb2l-gles.dylib
+
+      - name: Upload library
+        uses: actions/upload-artifact@v4
+        with:
+          name: libb2l-gles
+          path: out/gles/ios/libb2l-gles.dylib
+          if-no-files-found: error
