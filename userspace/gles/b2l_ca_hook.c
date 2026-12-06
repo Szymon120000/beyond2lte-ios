@@ -375,8 +375,18 @@ sw_renderer_hook(void *server)
 	gles_context = gles;
 	b2l_drm_logf("hook: window server renderer is CA::OGL::GLESContext %p (software context %p set aside)", gles,
 	    software);
-	/* Once more, so the server's settings land on the new context. */
-	return b2l_ca_original_sw_renderer(server);
+	/* Once more, so the server's settings land on the new context. It takes
+	 * the update path (the renderer field is set), which writes only base
+	 * Context fields; if anything puts the software context back, the swap
+	 * is undone and the server stays on software. */
+	void *again = b2l_ca_original_sw_renderer(server);
+	if (FIELD(server, B2L_CA_SERVER_CONTEXT, void *) != gles || FIELD(renderer, 0, void *) != gles) {
+		b2l_drm_logf("hook: the software context came back (server %p, renderer %p); staying on software",
+		    FIELD(server, B2L_CA_SERVER_CONTEXT, void *), FIELD(renderer, 0, void *));
+		gles_context = NULL;
+		return again;
+	}
+	return again;
 }
 
 static bool
