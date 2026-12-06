@@ -117,7 +117,10 @@ public:
 	uint32_t      fPerfSwaps, fPerfCopies, fPerfFull, fPerfReports, fPerfWaits, fCopyLogs;
 	uint64_t      fPerfPixels, fPerfTicks, fPerfMaxTicks, fPerfWritten, fPerfWaitTicks;
 	/* One queued presentation (guarded by fLock) and the copy worker. */
-	struct Layer { B2LSurface *s; int32_t sx, sy, dx, dy, w, h; };
+	/* sw/sh are the source rectangle (wire layer a); w/h the destination
+	 * rectangle (wire layer b).  They differ when iOS Display Zoom asks for
+	 * 1125x2436 to be scaled into the 1440x2904 presented area. */
+	struct Layer { B2LSurface *s; int32_t sx, sy, dx, dy, w, h, sw, sh; };
 	struct Job { uint32_t count; Layer layer[B2L_FB_LAYERS]; };
 	Job           fJob;
 	bool          fBusy;            /* a job is queued or being copied */
@@ -722,6 +725,12 @@ AppleCLCD::runCopy(void)
 		    s->pixelFormat == B2L_FB_FORMAT_BGRA) {
 			int32_t w = l->w, h = l->h;
 			if (w <= 0 || h <= 0) { w = (int32_t)s->width; h = (int32_t)s->height; }
+			/* Display Zoom sends a source rectangle (layer a) smaller than
+			 * the destination (layer b); every other presentation has equal
+			 * rectangles and keeps the straight copy/dirty paths. */
+			int32_t srw = l->sw > 0 ? l->sw : w;
+			int32_t srh = l->sh > 0 ? l->sh : h;
+			bool scaled = (srw != w || srh != h);
 			struct b2l_blit_rect r;
 			/* First 64 copies: begin/end lines bracket the copy, and a sampled
 			 * 8x8 grid of source pixels shows whether the frame is black. */
@@ -731,33 +740,64 @@ AppleCLCD::runCopy(void)
 			if (trace) {
 				fCopyLogs++;
 				uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-				b2l_diag_record("B2L FB COPY n=%u begin path=%s surface=%ux%u rect=%d,%d %dx%d sec=%llu\n",
-				    fCopyLogs, path, s->width, s->height, l->dx, l->dy, w, h, ns / NSEC_PER_SEC);
+				b2l_diag_record("B2L FB COPY n=%u begin path=%s surface=%ux%u src=%d,%d %dx%d rect=%d,%d %dx%d sec=%llu\n",
+				    fCopyLogs, path, s->width, s->height, l->sx, l->sy, srw, srh,
+				    l->dx, l->dy, w, h, ns / NSEC_PER_SEC);
 				traceStart = mach_absolute_time();
 			}
-			int shown = b2l_blit_clip(panelBytes, fWidth, fHeight, fRowBytes, s->memory->getLength(),
-			    s->width, s->height, s->bytesPerRow, s->offset, l->sx, l->sy, l->dx, l->dy, w, h, &r);
+			int shown;
+			if (scaled) {
+				shown = b2l_blit_scale_check(panelBytes, fWidth, fHeight, fRowBytes,
+				    s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+				    l->sx, l->sy, srw, srh, l->dx, l->dy, w, h);
+				r.w = (uint32_t)w; r.h = (uint32_t)h;
+				r.src = 0; r.dst = 0;
+			} else {
+				shown = b2l_blit_clip(panelBytes, fWidth, fHeight, fRowBytes,
+				    s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+				    l->sx, l->sy, l->dx, l->dy, w, h, &r);
+			}
 			if (shown && dark) {
 				/* Display off: keep the frame for the wake and leave the black panel alone. */
-				b2l_blit(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
-				    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
-				    l->sx, l->sy, l->dx, l->dy, w, h);
-			} else if (shown && fShadow != NULL && shadowValid) {
+				if (scaled)
+					b2l_blit_scale(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
+					    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+					    l->sx, l->sy, srw, srh, l->dx, l->dy, w, h);
+				else
+					b2l_blit(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
+					    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+					    l->sx, l->sy, l->dx, l->dy, w, h);
+			} else if (shown && fShadow != NULL && shadowValid && !scaled) {
 				uint64_t n = 0;
 				b2l_blit_dirty((void *)fPixels, fShadow, panelBytes, fWidth, fHeight, fRowBytes,
 				    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
 				    l->sx, l->sy, l->dx, l->dy, w, h, &n);
 				written += n;
 			} else if (shown) {
-				b2l_blit((void *)fPixels, panelBytes, fWidth, fHeight, fRowBytes,
-				    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
-				    l->sx, l->sy, l->dx, l->dy, w, h);
-				if (fShadow != NULL) {
-					b2l_blit(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
+				if (scaled) {
+					/* Resampling changes every pixel, so the dirty
+					 * comparison does not apply: write the whole
+					 * scaled rectangle to the panel and the shadow. */
+					b2l_blit_scale((void *)fPixels, panelBytes, fWidth, fHeight, fRowBytes,
+					    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+					    l->sx, l->sy, srw, srh, l->dx, l->dy, w, h);
+					if (fShadow != NULL) {
+						b2l_blit_scale(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
+						    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+						    l->sx, l->sy, srw, srh, l->dx, l->dy, w, h);
+					}
+					written += (uint64_t)w * 4 * h;
+				} else {
+					b2l_blit((void *)fPixels, panelBytes, fWidth, fHeight, fRowBytes,
 					    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
 					    l->sx, l->sy, l->dx, l->dy, w, h);
+					if (fShadow != NULL) {
+						b2l_blit(fShadow, panelBytes, fWidth, fHeight, fRowBytes,
+						    (const void *)src, s->memory->getLength(), s->width, s->height, s->bytesPerRow, s->offset,
+						    l->sx, l->sy, l->dx, l->dy, w, h);
+					}
+					written += (uint64_t)r.w * 4 * r.h;
 				}
-				written += (uint64_t)r.w * 4 * r.h;
 			}
 			if (trace) {
 				unsigned nonblack = 0;
@@ -824,6 +864,7 @@ AppleCLCD::swap(const uint8_t *rec)
 		const uint8_t *a = rec + 0xac + 16 * layer;
 		const uint8_t *b = rec + 0x10c + 16 * layer;
 		int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
+		int32_t srcw = (int32_t)get32(a, 8), srch = (int32_t)get32(a, 12);
 		int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
 		int32_t w = (int32_t)get32(b, 8), h = (int32_t)get32(b, 12);
 
@@ -845,6 +886,7 @@ AppleCLCD::swap(const uint8_t *rec)
 		Layer *l = &job.layer[job.count++];
 		l->s = s;     /* reference released by runCopy */
 		l->sx = sx; l->sy = sy; l->dx = dx; l->dy = dy; l->w = w; l->h = h;
+		l->sw = srcw; l->sh = srch;
 	}
 
 	/* The previous presentation's buffers stay readable until it is copied;

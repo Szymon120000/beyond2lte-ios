@@ -286,6 +286,16 @@ jobs:
             scripts/build-precompile.sh
             sudo out/b2l-precompile --write --pacga-trampolines "$MNT_DST"
             sudo out/b2l-precompile --verify --pacga-trampolines "$MNT_DST"
+
+            # Documented root fixes that the manual image recipe runs after the
+            # precompiler.  The CA software-surface patch replaces a NOP left by
+            # --write, so it must come after it (build-0107).
+            sudo python3 scripts/patch-ca-software-surface.py "$MNT_DST" --dry-run
+            sudo python3 scripts/patch-ca-software-surface.py "$MNT_DST"
+            sudo python3 scripts/patch-ca-software-surface.py "$MNT_DST" --verify
+            sudo python3 scripts/disable-unsupported-daemons.py "$MNT_DST" --dry-run
+            sudo python3 scripts/disable-unsupported-daemons.py "$MNT_DST"
+            sudo python3 scripts/disable-unsupported-daemons.py "$MNT_DST" --verify
             df -h "$MNT_DST"
 
             sync

@@ -78,7 +78,7 @@ class AppleCLCD {
  B2LSurface *fSurface=nullptr;void *fLock=nullptr;bool fConsolePaused=false;
  uint32_t fPerfSwaps=0,fPerfCopies=0,fPerfFull=0,fPerfReports=0,fPerfWaits=0,fCopyLogs=0,fFrames=0;
  uint64_t fPerfPixels=0,fPerfTicks=0,fPerfMaxTicks=0,fPerfWritten=0,fPerfWaitTicks=0;
- struct Layer { B2LSurface *s; int32_t sx, sy, dx, dy, w, h; };
+ struct Layer { B2LSurface *s; int32_t sx, sy, dx, dy, w, h, sw, sh; };
  struct Job { uint32_t count; Layer layer[B2L_FB_LAYERS]; };
  Job fJob{};bool fBusy=false;thread_call_t fCopyCall=nullptr;uint8_t *fShadow=nullptr;bool fShadowValid=false;
  bool fDark=false,fScanout=false;uint8_t *fDarkRow=nullptr;uint32_t fPowerLogs=0;
