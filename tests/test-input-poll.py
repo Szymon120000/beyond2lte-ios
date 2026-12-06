@@ -40,6 +40,7 @@ public:
  uint64_t lastPollStart=0,lastDiagnostic=0,maxPollGapUS=0,maxPollWorkUS=0,chordStart=0;
  unsigned maxPending=0,quiesced=0;
  unsigned rawLogs=0;
+ uint64_t idCounts[4]={0,0,0,0};
  unsigned initAttempts=0,initCalls=0;bool initPending=false;uint64_t nextInitUS=0;
  uint64_t transferTimeUS=0,maxTransferUS=0;
  std::vector<Read> script;size_t next=0;

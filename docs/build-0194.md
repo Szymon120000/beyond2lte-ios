@@ -53,10 +53,14 @@ blob) were already in the tree.
 
 The second unit reports a large event backlog but almost no parsed coordinate
 events, and touch is reported to work only in the bottom part of the panel.
-`B2LInput::poll` now records the first eight individual 8-byte records that the
-parser ignores or rejects, with the parse result, so one boot distinguishes
-another report mode from a restricted digitizer area. The bounded 31-record
-bulk read and the no-clear policy from build 0074 are unchanged: a large
-backlog is drained over the following ticks, never discarded.
+`B2LInput::poll` now records the first eight individual 8-byte coordinate
+records that the parser ignores or rejects, with the parse result. Only event
+id 0 spends that budget, so boot-time status records cannot hide a touch, and
+the periodic `B2L INPUT PERF` line adds an event-id histogram
+(`ids=coord,status,error,reserved`). One boot then separates a FIFO full of
+status records from coordinate records that are rejected (lost down, wrong
+touch type, hover) from a digitizer area that emits nothing. The bounded
+31-record bulk read and the no-clear policy from build 0074 are unchanged: a
+large backlog is drained over the following ticks, never discarded.
 
 No coordinate mapping change is made without that evidence.
