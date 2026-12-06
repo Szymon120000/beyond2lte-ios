@@ -42,7 +42,9 @@ PAYLOAD_LIMIT = 48 * 1024 * 1024        # B2L_GLES_PAYLOAD_LIMIT in b2l_gles_see
 # size. The result is that every kernel built with it has the same capacity:
 # a rebuilt library that fits can be dropped into an already built boot.img
 # (b2l-overnight/repack_gles.py) instead of rebuilding XNU, UEFI and BOOT.
-PAYLOAD_RESERVE = 24 * 1024 * 1024
+# 20 MiB leaves ~9.9 MiB of the 55 MiB BOOT partition free and ~6.5 MiB of
+# headroom over the library as it stands; both are checked by package-boot.py.
+PAYLOAD_RESERVE = 20 * 1024 * 1024
 PTRAUTH_OFF = ['-fno-ptrauth-returns', '-fno-ptrauth-calls', '-fno-ptrauth-intrinsics']
 
 
