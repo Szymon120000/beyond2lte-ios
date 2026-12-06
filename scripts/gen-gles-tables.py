@@ -329,7 +329,16 @@ def is_csel_eq(word):
 
 
 def is_call(word):
-    return word & 0xfffffc1f in (0xd63f0000, 0xd61f0000)        # BLR, BR
+    """A call: BL, or an indirect BR/BLR.  iOS 26 signs many of the indirect
+    calls, so BLRAAZ/BLRABZ (and the BR forms) appear as well."""
+    if word & 0xfc000000 == 0x94000000:                         # BL
+        return True
+    if (word & 0xfffffc1f) in (0xd61f0000, 0xd61f081f, 0xd61f0c1f,   # BR, BRAAZ, BRABZ
+                               0xd63f0000, 0xd63f081f, 0xd63f0c1f):  # BLR, BLRAAZ, BLRABZ
+        return True
+    # BRAA/BRAB/BLRAA/BLRAB name the modifier register in bits 20-16.
+    return (word & 0xffe0fc1f) in (0xd700081f, 0xd7000c1f,       # BRAA, BRAB
+                                   0xd720081f, 0xd7200c1f)       # BLRAA, BLRAB
 
 
 def bl_target(address, word):
@@ -523,7 +532,7 @@ class Profile:
                     (holds.add if source in holds else holds.discard)(target)
                     copies = {d: s for d, s in copies.items() if target not in (d, s)}
                     copies[target] = source
-                elif word & 0xfc000000 == 0x94000000 or word & 0xfffffc1f == 0xd63f0000:
+                elif is_call(word):
                     # A call: the caller-saved registers no longer hold it.
                     holds -= set(range(0, 18))
                     copies = {d: s for d, s in copies.items() if d > 17 and s > 17}
