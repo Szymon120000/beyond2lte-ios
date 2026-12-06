@@ -364,9 +364,25 @@ jobs:
           MU_SILICIUM_URL: ${{ secrets.MU_SILICIUM_URL || 'https://github.com/Project-Silicium/Mu-Silicium.git' }}
           BEYOND2LTE_UEFI_URL: ${{ secrets.BEYOND2LTE_UEFI_URL || 'https://github.com/orhunnx/beyond2lte-uefi.git' }}
         run: |
+          git config --global http.postBuffer 524288000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 120
           git clone "$MU_SILICIUM_URL" "$MU_WORK_TREE"
           git -C "$MU_WORK_TREE" checkout --detach "$MU_SILICIUM_COMMIT"
-          git -C "$MU_WORK_TREE" submodule update --init --recursive
+          # The openssl/libspdm submodule tree spans dozens of repositories and
+          # a single flaky fetch aborted the whole build.  Retry; each pass
+          # resumes with the submodules that already cloned successfully.
+          for attempt in 1 2 3 4 5; do
+            if git -C "$MU_WORK_TREE" submodule update --init --recursive --jobs 4; then
+              break
+            fi
+            if [[ "$attempt" == 5 ]]; then
+              echo "submodule update failed after 5 attempts" >&2
+              exit 1
+            fi
+            git -C "$MU_WORK_TREE" submodule sync --recursive || true
+            sleep $((attempt * 15))
+          done
           actual_basecore="$(git -C "$MU_WORK_TREE/Mu_Basecore" rev-parse HEAD)"
           echo "Mu_Basecore at $actual_basecore (expected $MU_BASECORE_COMMIT)"
 
