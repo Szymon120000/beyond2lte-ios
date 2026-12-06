@@ -418,6 +418,17 @@ jobs:
           scripts/fetch-xnu.sh "$GITHUB_WORKSPACE/xnu"
           scripts/prepare-xnu.sh "$GITHUB_WORKSPACE/xnu"
 
+      # b2l_userspace_seed.h includes b2l_gpu_payload.h unconditionally, and the
+      # docs make this the step that must precede build-kernel.sh.  The hosted
+      # runner may only have an older iPhoneOS SDK, so build against the SDK's
+      # own version rather than a hardcoded iOS 26 deployment target.
+      - name: Build GPU translation library payload
+        run: |
+          SDKVER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK $SDKVER"
+          python3 scripts/build-gpu-library.py --target "arm64e-apple-ios$SDKVER"
+          test -s xnu/bsd/kern/b2l_gpu_payload.h
+
       - name: Build AvailabilityVersions and libfirehose_kernel dependencies
         run: |
           mkdir -p "$B2L_BUILD_ENV/src" "$B2L_DEPSROOT/usr/local/libexec" \

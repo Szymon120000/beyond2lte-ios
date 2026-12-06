@@ -21,11 +21,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--xnu', type=pathlib.Path, default=ROOT / 'xnu')
     ap.add_argument('--output', type=pathlib.Path, default=ROOT / 'out/b2l-gpu.dylib')
+    ap.add_argument('--target', default='arm64e-apple-ios26.0',
+                    help='clang target triple (default: %(default)s)')
     a = ap.parse_args()
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     a.output.parent.mkdir(parents=True, exist_ok=True)
     # Pointer authentication would trap into the kernel emulator on every call.
-    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64e-apple-ios26.0', '-isysroot', sdk,
+    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', a.target, '-isysroot', sdk,
                     '-O2', '-Wall', '-Wextra', '-Werror', '-dynamiclib', '-fno-ptrauth-returns',
                     '-fno-ptrauth-calls', '-fno-ptrauth-intrinsics',
                     '-I', str(ROOT / 'xnu-overlay/iokit/Kernel/arm'),
