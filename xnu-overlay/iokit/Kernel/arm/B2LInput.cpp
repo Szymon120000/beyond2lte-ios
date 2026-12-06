@@ -200,46 +200,36 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
         bool ok=s->command(0x60,events[0],B2L_SEC_TS_EVENT_SIZE);
         if(ok && events[0][0]){
             ++s->eventCount;
+            B2L_SEC_TS_PARSE_RESULT first=B2LSecTsParseEvent(events[0],&s->pointer);
+            if(first==B2LSecTsUpdated){
+                ++s->updateCount;
+                b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
+            }else if(s->rawLogs<8){
+                ++s->rawLogs;
+                b2l_diag_record("B2L TOUCH RAW: where=first result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
+                    (int)first,events[0][0],events[0][1],events[0][2],events[0][3],events[0][4],events[0][5],events[0][6],events[0][7],
+                    B2LSecTsRemainingEvents(events[0]));
+            }
             unsigned remaining=B2LSecTsRemainingEvents(events[0]);
             if(remaining>s->maxPending)s->maxPending=remaining;
-            /* The Linux sec_ts driver treats a left-event count above
-             * MAX_EVENT_COUNT-1 as a stack overflow and clears the stack
-             * instead of reading a bogus batch.  A count of 32..63 here used
-             * to read 31 stale records and stall the poll for ~40 ms. */
-            if(remaining>31){
-                uint8_t clear=0x62;
-                s->writeCommand(&clear,1);
-                if(s->rawLogs<8){
-                    ++s->rawLogs;
-                    b2l_diag_record("B2L TOUCH RAW: where=overflow remaining=%u %02x %02x %02x %02x %02x %02x %02x %02x\n",
-                        remaining,events[0][0],events[0][1],events[0][2],events[0][3],events[0][4],events[0][5],events[0][6],events[0][7]);
-                }
-            }else{
-                B2L_SEC_TS_PARSE_RESULT first=B2LSecTsParseEvent(events[0],&s->pointer);
-                if(first==B2LSecTsUpdated){
-                    ++s->updateCount;
-                    b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
-                }else if(s->rawLogs<8){
-                    ++s->rawLogs;
-                    b2l_diag_record("B2L TOUCH RAW: where=first result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
-                        (int)first,events[0][0],events[0][1],events[0][2],events[0][3],events[0][4],events[0][5],events[0][6],events[0][7],
-                        remaining);
-                }
-                if(remaining){
-                    ++s->bulkCount;
-                    ok=s->command(0x61,&events[1][0],remaining*B2L_SEC_TS_EVENT_SIZE);
-                    if(ok)for(unsigned i=1;i<=remaining;++i){
-                        ++s->eventCount;
-                        B2L_SEC_TS_PARSE_RESULT r=B2LSecTsParseEvent(events[i],&s->pointer);
-                        if(r==B2LSecTsUpdated){
-                            ++s->updateCount;
-                            b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
-                        }else if(s->rawLogs<8){
-                            ++s->rawLogs;
-                            b2l_diag_record("B2L TOUCH RAW: where=bulk%u result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
-                                i,(int)r,events[i][0],events[i][1],events[i][2],events[i][3],events[i][4],events[i][5],events[i][6],events[i][7],
-                                B2LSecTsRemainingEvents(events[i]));
-                        }
+            /* Bounded to the 31 spare slots of the 256-byte stack buffer.
+             * Larger backlogs are left for the next 20 ms tick; no clear or
+             * reset is issued, so no event is discarded (build 0074). */
+            unsigned count=remaining<31?remaining:31;
+            if(count){
+                ++s->bulkCount;
+                ok=s->command(0x61,&events[1][0],count*B2L_SEC_TS_EVENT_SIZE);
+                if(ok)for(unsigned i=1;i<=count;++i){
+                    ++s->eventCount;
+                    B2L_SEC_TS_PARSE_RESULT r=B2LSecTsParseEvent(events[i],&s->pointer);
+                    if(r==B2LSecTsUpdated){
+                        ++s->updateCount;
+                        b2l_hid_touch(0,s->pointer.Active,s->pointer.X,s->pointer.Y);
+                    }else if(s->rawLogs<8){
+                        ++s->rawLogs;
+                        b2l_diag_record("B2L TOUCH RAW: where=bulk%u result=%d %02x %02x %02x %02x %02x %02x %02x %02x remaining=%u\n",
+                            i,(int)r,events[i][0],events[i][1],events[i][2],events[i][3],events[i][4],events[i][5],events[i][6],events[i][7],
+                            B2LSecTsRemainingEvents(events[i]));
                     }
                 }
             }

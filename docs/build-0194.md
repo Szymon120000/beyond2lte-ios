@@ -53,14 +53,10 @@ blob) were already in the tree.
 
 The second unit reports a large event backlog but almost no parsed coordinate
 events, and touch is reported to work only in the bottom part of the panel.
-Two changes follow the Linux sec_ts driver:
-
-- A left-event count above 31 is an event-stack overflow. The driver now
-  clears the stack (`0x62`) instead of reading 31 stale records, which used to
-  stall a poll for about 40 ms. The second unit's log shows counts of 32–36
-  throughout the boot.
-- `B2LInput::poll` records the first eight individual 8-byte records that the
-  parser ignores or rejects, with the parse result, so one boot distinguishes
-  another report mode from a restricted digitizer area.
+`B2LInput::poll` now records the first eight individual 8-byte records that the
+parser ignores or rejects, with the parse result, so one boot distinguishes
+another report mode from a restricted digitizer area. The bounded 31-record
+bulk read and the no-clear policy from build 0074 are unchanged: a large
+backlog is drained over the following ticks, never discarded.
 
 No coordinate mapping change is made without that evidence.
