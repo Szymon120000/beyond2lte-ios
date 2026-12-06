@@ -7,16 +7,23 @@
 
 #define SEC_TS_TOUCHTYPE_NORMAL  0
 #define SEC_TS_TOUCHTYPE_GLOVE   3
-#define SEC_TS_TOUCHTYPE_STYLUS  4
+#define SEC_TS_TOUCHTYPE_PALM    5
+#define SEC_TS_TOUCHTYPE_WET     6
 
+/*
+ * The y771 driver accepts these four types as a finger contact
+ * (sec_ts.c: SEC_TS_TOUCHTYPE_NORMAL/PALM/WET/GLOVE).  Phone 2's panel
+ * reports WET for ordinary presses, so rejecting it dropped every touch.
+ */
 static int
 IsPointerTouchType (
   B2L_U8  TouchType
   )
 {
   return (TouchType == SEC_TS_TOUCHTYPE_NORMAL) ||
-         (TouchType == SEC_TS_TOUCHTYPE_GLOVE)  ||
-         (TouchType == SEC_TS_TOUCHTYPE_STYLUS);
+         (TouchType == SEC_TS_TOUCHTYPE_PALM)   ||
+         (TouchType == SEC_TS_TOUCHTYPE_WET)    ||
+         (TouchType == SEC_TS_TOUCHTYPE_GLOVE);
 }
 
 B2L_SEC_TS_PARSE_RESULT

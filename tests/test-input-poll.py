@@ -95,6 +95,17 @@ int main(){
   B2LInput::poll(&s,&timer);assert(s.next==1&&s.clears==0&&s.bulkCount==0&&s.maxPending==0);
   assert(delivered.size()==1&&std::get<1>(delivered[0])==1&&s.pointer.Active);
  }
+ // Phone 2 reports ttype 6 (WET) for ordinary presses.  y771 accepts NORMAL,
+ // PALM, WET and GLOVE, so a WET press/move/release must be delivered.
+ {B2LInput s;delivered.clear();
+  Event press=event(1,100,200,2);press[6]|=0x40;press[7]|=0x80;   // ttype_3_2=1,ttype_1_0=2
+  Event move=event(2,110,210,1);move[6]|=0x40;move[7]|=0x80;
+  Event rel=event(3,110,210,0);
+  s.add(0x60,{press});s.add(0x61,{move,rel});
+  B2LInput::poll(&s,&timer);
+  assert(s.updateCount==3&&delivered.size()==3&&!s.pointer.Active);
+  assert(std::get<1>(delivered[0])==1&&std::get<1>(delivered[2])==0&&std::get<2>(delivered[1])==110);
+ }
  // ESD status reinitialises the IC instead of being ignored.
  {B2LInput s;delivered.clear();tick=2000000;
   Event esd={};esd[0]=1|(1<<2);esd[1]=2;   // eid=1, stype=ERR, status_id=ESD
