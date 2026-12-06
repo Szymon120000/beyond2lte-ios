@@ -26,6 +26,9 @@ struct b2l_dt_config {
     unsigned char random_seed[B2L_SEED_BYTES];
     unsigned char wifi_mac[B2L_WIFI_MAC_BYTES];
     b2l_u32 has_wifi_mac;
+    /* UTC seconds at handoff, read from the PMIC RTC; 0: no usable clock. */
+    b2l_u64 boot_time;
+    b2l_u32 has_boot_time;
     struct b2l_boot_video video;
 };
 /* Apple flattened device tree: native little endian, property names 32 bytes,

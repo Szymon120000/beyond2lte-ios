@@ -9,6 +9,10 @@ mkdir -p "$build_dir"
   -o "$build_dir/device_tree_test"
 "$build_dir/device_tree_test"
 "${CC:-clang}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  "$repo_root/tests/rtc_time_test.c" "$repo_root/uefi/XnuLoader/RtcTimeMath.c" \
+  -o "$build_dir/rtc_time_test"
+"$build_dir/rtc_time_test"
+"${CC:-clang}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   "$repo_root/tests/boot_metadata_test.c" -o "$build_dir/boot_metadata_test"
 "$build_dir/boot_metadata_test"
 "${CC:-clang}" -std=c11 -Wall -Wextra -Werror -I"$repo_root/common/smp" -I"$repo_root/common/memory" -fsanitize=address,undefined \

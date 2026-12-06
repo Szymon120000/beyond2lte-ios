@@ -16,6 +16,8 @@
   SecondaryEntry.S
   MachO.c
   DeviceTree.c
+  RtcTime.c
+  RtcTimeMath.c
   TouchHandoff.c
   TouchDiagnostic.h
   Progress.c

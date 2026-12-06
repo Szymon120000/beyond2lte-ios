@@ -17,6 +17,7 @@
 #include <Library/PrintLib.h>
 #include "MachO.h"
 #include "DeviceTree.h"
+#include "RtcTime.h"
 #include "BootPayload.h"
 #include "Progress.h"
 #include "Arena.h"
@@ -416,6 +417,21 @@ EFI_STATUS EFIAPI UefiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
     if(WifiFw){FreePool(WifiFw);WifiFw=NULL;}
     DtPhysical = ALIGN_VALUE(WifiPhysical+Dt.wifi_fw_size, 4096);
+    /* The firmware's gRT->GetTime is RealTimeClockLibNull (2019-01-01 plus
+     * uptime), so read the PMIC RTC the same way Android did.  If the RTC is
+     * cleared or unreadable, omit the property and keep the old epoch-zero
+     * behaviour rather than inventing a time. */
+    {
+        UINT64 BootTime = 0;
+        Status = B2lReadPmicRtcTime(&BootTime);
+        if (!EFI_ERROR(Status)) {
+            Dt.boot_time = BootTime;
+            Dt.has_boot_time = 1;
+            Print(L"B2L: PMIC RTC supplies boot time %lu (Unix seconds)\r\n", BootTime);
+        } else {
+            Print(L"B2L: PMIC RTC time unavailable: %r\r\n", Status);
+        }
+    }
     B2lTouchHandoff(Dt.touch_status);
     Status=ClaimExtraRam(MemoryMap,&Dt);
     if(EFI_ERROR(Status)){Print(L"Cannot reserve additional RAM: %r\r\n",Status);goto Fail;}

@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "../uefi/XnuLoader/DeviceTree.h"
 static unsigned seed_properties, memory_map_nodes, defaults_nodes, ctrr_properties;
-static unsigned boot_lun_properties, secondary_properties;
+static unsigned boot_lun_properties, boot_time_properties, secondary_properties;
 static unsigned development_security_properties, wifi_mac_properties, sleep_disabled_properties;
 static unsigned cpu_nodes, cpu_ids, product_nodes, manifest_nodes, target_type_properties;
 static uint64_t read64(const unsigned char*p){uint64_t v;memcpy(&v,p,8);return v;}
@@ -57,6 +58,11 @@ static size_t decode(const unsigned char *buf, size_t size, size_t off,
             ++boot_lun_properties;
             assert(depth==1 && node_name && !strcmp(node_name,"chosen"));
             assert(len==4 && read32(buf+off)==3);
+        }
+        if (!strcmp(name,"b2l,boot-time")) {
+            ++boot_time_properties;
+            assert(depth==1 && node_name && !strcmp(node_name,"chosen"));
+            assert(len==8 && read64(buf+off)==1796560496ULL);
         }
         if (!strcmp(name,"certificate-production-status") ||
             !strcmp(name,"effective-production-status-ap") ||
@@ -135,6 +141,7 @@ int main(void)
     c.mpidr=0x80000000; c.counter_frequency=26000000;
     c.has_wifi_mac=1;c.wifi_mac[0]=2;c.wifi_mac[5]=1;
     c.has_boot_ufs_lun=1;c.boot_ufs_lun=3;
+    c.has_boot_time=1;c.boot_time=1796560496ULL;
     c.touch_status[0]=1;c.touch_status[1]=0x123;
     c.secondary_base=0xceffc000;c.secondary_size=16384;
     c.native_cache_base=c.memory_base+32*1024*1024;c.native_cache_size=128*1024*1024;
@@ -147,6 +154,7 @@ int main(void)
     assert(nodes==22 && props>42 && seed_properties==1);
     assert(memory_map_nodes==1 && defaults_nodes==1 && ctrr_properties==1);
     assert(boot_lun_properties==1 && secondary_properties==1);
+    assert(boot_time_properties==1);
     assert(wifi_mac_properties==1 && sleep_disabled_properties==1);
     assert(development_security_properties==4);
     assert(cpu_nodes==8 && cpu_ids==0xff);

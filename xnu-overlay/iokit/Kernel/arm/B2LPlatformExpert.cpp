@@ -8,6 +8,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOUserClient.h>
+#include <kern/clock.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSString.h>
 #include <pexpert/pexpert.h>
@@ -24,8 +25,16 @@ public:
 	void processTopLevel(IORegistryEntry *root) APPLE_KEXT_OVERRIDE;
 	const char *deleteList(void) APPLE_KEXT_OVERRIDE;
 	const char *excludeList(void) APPLE_KEXT_OVERRIDE;
+	void getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs) APPLE_KEXT_OVERRIDE;
+	void setUTCTimeOfDay(clock_sec_t secs, clock_nsec_t nsecs) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(B2LPlatformExpert, IODTPlatformExpert);
+
+/* UTC seconds at loader handoff, from the PMIC RTC.  The kernel has no RTC
+ * driver, so the calendar is boot epoch plus time since boot.  Static so the
+ * values are zero before start() runs. */
+static clock_sec_t gB2LBootEpoch;
+static bool gB2LHaveBootEpoch;
 
 /*
  * configd's InterfaceNamer reports nothing until it has opened this service, or
@@ -65,6 +74,37 @@ B2LPlatformExpert::haltRestart(unsigned int type)
 	return b2l_power_halt_restart(type) ? 0 : IODTPlatformExpert::haltRestart(type);
 }
 
+void
+B2LPlatformExpert::getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs)
+{
+	clock_sec_t sys = 0;
+	clock_nsec_t ns = 0;
+
+	clock_get_system_nanotime(&sys, &ns);
+	if (!gB2LHaveBootEpoch) {
+		/* No loader RTC value: keep the previous epoch-zero behaviour. */
+		*secs = 0;
+		*nsecs = 0;
+		return;
+	}
+	*secs = gB2LBootEpoch + sys;
+	*nsecs = ns;
+}
+
+void
+B2LPlatformExpert::setUTCTimeOfDay(clock_sec_t secs, clock_nsec_t nsecs)
+{
+	clock_sec_t sys = 0;
+	clock_nsec_t ns = 0;
+
+	(void)nsecs;
+	clock_get_system_nanotime(&sys, &ns);
+	/* Rebase the boot epoch so later reads report the time userspace just
+	 * set (NTP or Settings), without writing the PMIC from the kernel. */
+	gB2LBootEpoch = secs - sys;
+	gB2LHaveBootEpoch = true;
+}
+
 /* What the loader did with the SD card's b2largs partition (b2l_card_args.h).
  * The loader's own messages are on the screen only; this one is in the log. */
 static void
@@ -99,6 +139,20 @@ B2LPlatformExpert::start(IOService *provider)
     OSData *wifi=chosen?OSDynamicCast(OSData,chosen->getProperty("mac-address-wifi0")):nullptr;
     bool wifiPresent=wifi&&wifi->getLength()==6;
     IOLog("B2L: WiFi MAC metadata %s (address redacted)\n",wifiPresent?"present, 6 bytes":"absent");
+    OSData *bootTime=chosen?OSDynamicCast(OSData,chosen->getProperty("b2l,boot-time")):nullptr;
+    if(bootTime&&bootTime->getLength()==sizeof(uint64_t)){
+        uint64_t epoch=0;
+        memcpy(&epoch,bootTime->getBytesNoCopy(),sizeof(epoch));
+        if(epoch>=1600000000ULL&&epoch<4102444800ULL){
+            gB2LBootEpoch=(clock_sec_t)epoch;
+            gB2LHaveBootEpoch=true;
+            IOLog("B2L: calendar boot epoch %lu from the loader PMIC RTC\n",(unsigned long)epoch);
+        }else{
+            IOLog("B2L: loader boot time %lu is outside 2020..2099; calendar starts at zero\n",(unsigned long)epoch);
+        }
+    }else{
+        IOLog("B2L: no loader boot time; calendar starts at zero\n");
+    }
     if(provider->getProperty(kIOPlatformUUIDKey)==nullptr){
         uint8_t uuid[16];
         uuid_string_t text;
