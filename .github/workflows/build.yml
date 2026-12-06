@@ -39,6 +39,9 @@ jobs:
     name: Build XNU, UEFI Firmware, and boot.img
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 350
+    # A [gles-lib] push is a userspace-only change: gles-library.yml builds the
+    # library and the boot image stays as it is.
+    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[gles-lib]')) }}
 
     steps:
       - name: Checkout beyond2lte-ios
@@ -510,6 +513,16 @@ jobs:
             --jobs "${BUILD_JOBS:-4}" --payload
           test -s out/gles/ios/libb2l-gles.dylib
           test -s xnu/bsd/kern/b2l_gles_payload.h
+
+      # Early, so a later failure still leaves the library to patch into an
+      # already built boot.img (b2l-overnight/repack_gles.py).
+      - name: Upload GLES library
+        if: ${{ inputs.build_gles == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-gles]')) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: libb2l-gles
+          path: out/gles/ios/libb2l-gles.dylib
+          if-no-files-found: error
 
       - name: Build AvailabilityVersions and libfirehose_kernel dependencies
         run: |

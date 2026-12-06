@@ -12,12 +12,18 @@ on:
         required: false
         type: string
         default: macos-15-intel
+  # workflow_dispatch cannot be called through the API until the file is on the
+  # default branch, so a push whose message carries [gles-lib] is the other way
+  # in. build.yml skips those pushes.
+  push:
+    branches: ['ci/**', main]
 
 jobs:
   gles:
     name: Build the GLES compositor library
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 180
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gles-lib]') }}
 
     steps:
       - name: Checkout beyond2lte-ios
