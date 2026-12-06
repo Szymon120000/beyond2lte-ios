@@ -18,16 +18,23 @@ with tempfile.TemporaryDirectory(prefix='b2l-app-bootstrap-') as td:
   raise SystemExit('Bootstrap must carry the arm64e pointer-auth ABI subtype')
  if len(data)>512*1024:raise SystemExit('Bootstrap exceeds bounded payload size')
  job=plistlib.dumps({'Label':'dev.b2l.system-app-bootstrap-v2','ProgramArguments':['/usr/local/libexec/b2l-system-app-bootstrap-v2'],'RunAtLoad':True,'UserName':'root','ProcessType':'Background','LowPriorityIO':True,'StandardOutPath':'/private/var/log/b2l-system-app-bootstrap-v2.log','StandardErrorPath':'/private/var/log/b2l-system-app-bootstrap-v2.log'},fmt=plistlib.FMT_XML)
- # Read the exact source launch cache from the local prepared IPSW image.
+ # Read the exact source launch cache from the local prepared IPSW image (or cached plist).
  # Only the private generated header contains Apple cache data.
- spec=importlib.util.spec_from_file_location('hfsreader',r/'scripts/pull-b2l-unified-logs.py')
- m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
- reader=m.ImageReader(r/'out/ipsw/ios26-userdata.hfs.img');volume=m.Volume(reader)
  cache_path='/System/Library/xpc/launchd.plist';source=None
- for entry,full,_,_ in volume.selected((cache_path,)):
-  if full==cache_path:source=b''.join(m.Fork(volume,entry['fork_raw'],entry['id']).resolve(volume.overflow).content());break
- if source is None or not volume.unchanged():raise SystemExit('Missing/changed original launch cache')
- reader.close()
+ hfs_img=r/'out/ipsw/ios26-userdata.hfs.img'
+ cached_plist=r/'out/ipsw/launchd.plist'
+ if hfs_img.is_file():
+  spec=importlib.util.spec_from_file_location('hfsreader',r/'scripts/pull-b2l-unified-logs.py')
+  m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+  reader=m.ImageReader(hfs_img);volume=m.Volume(reader)
+  for entry,full,_,_ in volume.selected((cache_path,)):
+   if full==cache_path:source=b''.join(m.Fork(volume,entry['fork_raw'],entry['id']).resolve(volume.overflow).content());break
+  if source is None or not volume.unchanged():raise SystemExit('Missing/changed original launch cache')
+  reader.close()
+ elif cached_plist.is_file():
+  source=cached_plist.read_bytes()
+ else:
+  raise SystemExit(f'Missing both {hfs_img} and {cached_plist}')
  original=plistlib.loads(source);derived=plistlib.loads(source)
  job_path='/System/Library/LaunchDaemons/dev.b2l.system-app-bootstrap-v2.plist'
  if job_path in derived['LaunchDaemons']:raise SystemExit('Owned job already in source launch cache')
