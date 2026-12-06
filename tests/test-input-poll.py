@@ -39,7 +39,8 @@ public:
  uint64_t pollCount=0,eventCount=0,updateCount=0,bulkCount=0,transferFailures=0;
  uint64_t lastPollStart=0,lastDiagnostic=0,maxPollGapUS=0,maxPollWorkUS=0,chordStart=0;
  unsigned maxPending=0,quiesced=0;
- unsigned rawLogs=0;
+ unsigned rawLogs=0,statusLogs=0,clears=0;
+ uint64_t lastResetUS=0;
  uint64_t idCounts[4]={0,0,0,0};
  unsigned initAttempts=0,initCalls=0;bool initPending=false;uint64_t nextInitUS=0;
  uint64_t transferTimeUS=0,maxTransferUS=0;
@@ -51,6 +52,7 @@ public:
   assert(n&&n<=256&&next<script.size());const auto&r=script[next++];assert(r.cmd==cmd&&r.bytes.size()==n);
   if(r.ok)memcpy(out,r.bytes.data(),n);return r.ok;
  }
+ bool writeCommand(uint8_t *data,unsigned n){assert(n==1&&data[0]==0x62);++clears;return true;}
  void add(uint8_t cmd,const std::vector<Event>&events,bool ok=true){
   Read r={cmd,{},ok};for(auto&e:events)r.bytes.insert(r.bytes.end(),e.begin(),e.end());script.push_back(r);
  }
@@ -77,11 +79,24 @@ int main(){
   assert(delivered.size()==32&&std::get<1>(delivered.front())==1&&std::get<1>(delivered.back())==0);
   assert(std::get<2>(delivered[1])==101&&std::get<2>(delivered[30])==130&&!s.pointer.Active);
  }
- // 63 remaining is legitimate backlog: bounded 248-byte bulk, no clear/reset/drop.
- {B2LInput s;delivered.clear();std::vector<Event> bulk(31,event(2,150,250,32));
-  s.add(0x60,{event(1,100,200,63)});s.add(0x61,bulk);
-  B2LInput::poll(&s,&timer);assert(s.eventCount==32&&s.maxPending==63&&s.touch&&!s.failures);
-  s.add(0x60,{event(3,150,250,0)});B2LInput::poll(&s,&timer);assert(!s.pointer.Active&&s.eventCount==33);
+ // A left count >=32 is B2LTouchDxe's overflow signal: deliver the first
+ // record, then clear the queue instead of reading 31 stale records.
+ {B2LInput s;delivered.clear();
+  s.add(0x60,{event(1,100,200,63)});
+  B2LInput::poll(&s,&timer);assert(s.eventCount==1&&s.maxPending==63&&s.clears==1&&s.next==1&&s.touch&&!s.failures);
+  s.add(0x60,{event(3,150,250,0)});B2LInput::poll(&s,&timer);assert(!s.pointer.Active&&s.eventCount==2);
+ }
+ // ESD status reinitialises the IC instead of being ignored.
+ {B2LInput s;delivered.clear();tick=2000000;
+  Event esd={};esd[0]=1|(1<<2);esd[1]=2;   // eid=1, stype=ERR, status_id=ESD
+  s.add(0x60,{esd});
+  B2LInput::poll(&s,&timer);assert(!s.touch&&s.initPending&&s.initAttempts==0&&s.next==1);
+ }
+ // Queue-full status drops a contact whose release may have been lost.
+ {B2LInput s;delivered.clear();s.pointer.Active=1;s.pointer.X=10;s.pointer.Y=20;
+  Event full={};full[0]=1|(1<<2);full[1]=1; // eid=1, stype=ERR, status_id=QUEUE_FULL
+  s.add(0x60,{full});
+  B2LInput::poll(&s,&timer);assert(!s.pointer.Active&&delivered.size()==1&&std::get<1>(delivered[0])==0);
  }
  // First event survives a failed bulk read. No uninitialized bulk bytes dispatched.
  {B2LInput s;delivered.clear();s.add(0x60,{event(1,10,20,1)});s.add(0x61,{event(3,10,20,0)},false);
@@ -104,4 +119,4 @@ with tempfile.TemporaryDirectory(prefix='b2l-input-poll-') as td:
  subprocess.run(['clang','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(arm),'-c',str(arm/'B2LSecTsParser.c'),'-o',str(p/'parser.o')],check=True)
  subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(arm),str(p/'test.cpp'),str(p/'parser.o'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)
-print('actual poll + real parser: FIFO ordering, 32-record bound, 63 backlog, partial failure, cutoff, timing PASS')
+print('actual poll + real parser: FIFO ordering, 32-record bound, overflow clear, ESD/queue-full status, partial failure, cutoff, timing PASS')

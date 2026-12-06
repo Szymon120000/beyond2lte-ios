@@ -34,6 +34,8 @@ class B2LInput : public IOService {
     uint64_t lastPollStart,lastDiagnostic,maxPollGapUS,maxPollWorkUS,chordStart;
     unsigned maxPending;
     unsigned rawLogs;         /* bounded dump of rejected coordinate events */
+    unsigned statusLogs;      /* bounded dump of ESD / queue-full status */
+    uint64_t lastResetUS;     /* rate-limit a status-driven reinitialisation */
     uint64_t idCounts[4];     /* FIFO records by event id, for the PERF line */
     uint64_t transferTimeUS,maxTransferUS;
     static uint64_t uptimeUS(){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000;}
@@ -138,6 +140,8 @@ void B2LInput::initializeTouch(){
 bool B2LInput::start(IOService *provider){
     if(!IOService::start(provider))return false;
     rawLogs=0;
+    statusLogs=0;
+    lastResetUS=0;
     idCounts[0]=idCounts[1]=idCounts[2]=idCounts[3]=0;
     gpioDesc=IOMemoryDescriptor::withPhysicalAddress(0x15850000,4096,kIODirectionInOut);
     if(gpioDesc)gpioMap=gpioDesc->map(kIOMapInhibitCache);
@@ -198,11 +202,38 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
          * up to 32 FIFO records per tick instead of four individual commands.
          * Deliver the first event before the bulk read so a failed bulk read
          * cannot silently swallow a valid press/release already consumed. */
+        auto statusEvent=[s](const uint8_t *e){
+            uint8_t stype=(uint8_t)((e[0]>>2)&0xF),id=e[1];
+            /* ESD, or a watchdog boot-complete, means the touch IC lost its
+             * state; schedule the same reinitialisation the boot path uses.
+             * Rate-limit so a repeating status cannot spin the bus. */
+            if((stype==1&&id==2)||(stype==2&&id==0&&e[2]==0x20)){
+                if(s->uptimeUS()-s->lastResetUS>=1000000){
+                    s->lastResetUS=s->uptimeUS();
+                    if(s->statusLogs++<8)b2l_diag_record("B2L TOUCH: status stype=%u id=%u data1=0x%02x; reinitialising\n",stype,id,e[2]);
+                    b2l_hid_touch(0,0,s->pointer.X,s->pointer.Y);
+                    s->pointer.Active=0;
+                    s->touch=false;
+                    s->initAttempts=0;
+                    s->initPending=true;
+                    s->nextInitUS=s->uptimeUS()+1000000;
+                }
+            }else if(stype==1&&id==1){
+                /* The IC dropped events.  A release may be among them, so
+                 * drop the contact instead of leaving it stuck active. */
+                if(s->statusLogs++<8)b2l_diag_record("B2L TOUCH: status queue full; releasing contact\n");
+                if(s->pointer.Active){
+                    b2l_hid_touch(0,0,s->pointer.X,s->pointer.Y);
+                    s->pointer.Active=0;
+                }
+            }
+        };
         uint8_t events[32][B2L_SEC_TS_EVENT_SIZE]={{0}};
         bool ok=s->command(0x60,events[0],B2L_SEC_TS_EVENT_SIZE);
         if(ok && events[0][0]){
             ++s->eventCount;
             ++s->idCounts[events[0][0]&3];
+            if((events[0][0]&3)==1)statusEvent(events[0]);
             B2L_SEC_TS_PARSE_RESULT first=B2LSecTsParseEvent(events[0],&s->pointer);
             if(first==B2LSecTsUpdated){
                 ++s->updateCount;
@@ -217,16 +248,20 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
             }
             unsigned remaining=B2LSecTsRemainingEvents(events[0]);
             if(remaining>s->maxPending)s->maxPending=remaining;
-            /* Bounded to the 31 spare slots of the 256-byte stack buffer.
-             * Larger backlogs are left for the next 20 ms tick; no clear or
-             * reset is issued, so no event is discarded (build 0074). */
-            unsigned count=remaining<31?remaining:31;
-            if(count){
+            /* B2LTouchDxe treats a left count of 32 or more as an invalid,
+             * overflowed queue and clears it; reading 31 records only returns
+             * stale data.  The first record above is still delivered. */
+            if(remaining>=32){
+                uint8_t clear=0x62;
+                s->writeCommand(&clear,1);
+                if(s->statusLogs++<8)b2l_diag_record("B2L TOUCH: queue overflow remaining=%u; cleared\n",remaining);
+            }else if(remaining){
                 ++s->bulkCount;
-                ok=s->command(0x61,&events[1][0],count*B2L_SEC_TS_EVENT_SIZE);
-                if(ok)for(unsigned i=1;i<=count;++i){
+                ok=s->command(0x61,&events[1][0],remaining*B2L_SEC_TS_EVENT_SIZE);
+                if(ok)for(unsigned i=1;i<=remaining;++i){
                     ++s->eventCount;
                     ++s->idCounts[events[i][0]&3];
+                    if((events[i][0]&3)==1)statusEvent(events[i]);
                     B2L_SEC_TS_PARSE_RESULT r=B2LSecTsParseEvent(events[i],&s->pointer);
                     if(r==B2LSecTsUpdated){
                         ++s->updateCount;

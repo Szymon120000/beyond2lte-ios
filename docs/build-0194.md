@@ -51,16 +51,23 @@ blob) were already in the tree.
 
 ## Touch diagnostic
 
-The second unit reports a large event backlog but almost no parsed coordinate
-events, and touch is reported to work only in the bottom part of the panel.
-`B2LInput::poll` now records the first eight individual 8-byte coordinate
-records that the parser ignores or rejects, with the parse result. Only event
-id 0 spends that budget, so boot-time status records cannot hide a touch, and
-the periodic `B2L INPUT PERF` line adds an event-id histogram
-(`ids=coord,status,error,reserved`). One boot then separates a FIFO full of
-status records from coordinate records that are rejected (lost down, wrong
-touch type, hover) from a digitizer area that emits nothing. The bounded
-31-record bulk read and the no-clear policy from build 0074 are unchanged: a
-large backlog is drained over the following ticks, never discarded.
+The second unit reports a large event backlog (left counts of 32–36) but
+almost no parsed coordinate events, and touch is reported to work only in the
+bottom part of the panel. Three fixes follow the working UEFI driver
+(`B2LTouchDxe`) and the Samsung driver:
+
+- **Overflow is cleared, not misread.** A left count of 32 or more means the
+  controller queue has overflowed; `B2LTouchDxe` clears it with command
+  `0x62`. The old path read 31 records anyway, which only returned stale
+  data. The first record is still delivered, then the queue is cleared.
+- **Status events are handled.** Event id 1 was ignored. An ESD or watchdog
+  boot-complete status now releases the contact and schedules the same
+  reinitialisation the boot path uses (rate-limited to once per second). A
+  queue-full status releases the contact, because its release event may have
+  been the one the controller dropped.
+- **Diagnostics stay bounded.** The first eight rejected *coordinate* records
+  are logged with the parse result, and `B2L INPUT PERF` carries an event-id
+  histogram (`ids=coord,status,error,reserved`). Boot-time status records
+  cannot spend the eight-line budget.
 
 No coordinate mapping change is made without that evidence.
