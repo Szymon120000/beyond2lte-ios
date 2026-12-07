@@ -1,0 +1,12 @@
+# GLES-enabled session with a window for a person to take a Volume Down shot.
+# Hold Volume Down for about two seconds while the home screen is settled.
+bootarg b2l_gles=1
+frames 8 420000
+sleep 20000
+settle 2000 20000
+shot before
+key home
+settle 1500 15000
+sleep 60000
+shot after
+restart

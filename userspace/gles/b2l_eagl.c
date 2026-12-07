@@ -1974,6 +1974,24 @@ surface_texture(struct b2l_eagl *e, GLenum target, void *surface, unsigned plane
 		goto out;
 	}
 	format = plane_format(info.pixel_format, plane, info.plane_count);
+	if (format == PIPE_FORMAT_NONE && info.pixel_format == 0 && info.plane_count == 1) {
+		/* Icon and template layers are sometimes created without an
+		 * IOSurfacePixelFormat even though their memory is four-byte
+		 * pixels (87x87 icons, 348 bytes per row). Refusing them left
+		 * the texture at its default, which samples as an opaque black
+		 * square. The layout of such surfaces is BGRA, as every other
+		 * four-byte layer here. */
+		uint32_t w = info.plane[plane].width, stride = info.plane[plane].stride;
+		uint32_t element = info.plane[plane].bytes_per_element;
+		if (element == 4 && w != 0 && stride == (uint64_t)w * 4) {
+			format = PIPE_FORMAT_B8G8R8A8_UNORM;
+			if (e->surface_reports < B2L_EAGL_REPORTS) {
+				e->surface_reports++;
+				b2l_drm_logf("eagl: surface %u %ux%u bpr %u has no pixel format; using BGRA",
+				    info.id, w, info.plane[plane].height, stride);
+			}
+		}
+	}
 	if (format == PIPE_FORMAT_NONE) {
 		error = ENOTSUP;
 		goto out;
