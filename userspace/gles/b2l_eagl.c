@@ -56,6 +56,8 @@ struct b2l_eagl_import {
 	GLuint texture;
 	uint32_t surface;
 	uint32_t width, height;
+	uint32_t stride, offset;
+	void *reference;                /* borrowed; alive while the texture is */
 	bool render_target;
 };
 
@@ -94,6 +96,14 @@ struct b2l_eagl {
 	uint32_t frame_sampled_surfaces[4];
 	unsigned frame_sampled_count;
 	uint64_t content_checks;
+	/* Where the frame's draws went: fbo, the surface behind it, and how many
+	 * draws each got. A frame is usually spread over two display buffers. */
+	struct {
+		GLuint fbo;
+		uint32_t surface;
+		uint64_t draws;
+	} frame_targets[4];
+	unsigned frame_target_count;
 	GLuint draw_fbo;
 	GLint viewport[4];
 	bool scissor_on;
@@ -576,7 +586,7 @@ forget_import(struct b2l_eagl *e, GLuint texture)
 
 static void
 remember_import(struct b2l_eagl *e, GLuint texture, uint32_t surface, uint32_t width, uint32_t height,
-    bool render_target)
+    uint32_t stride, uint32_t offset, void *reference, bool render_target)
 {
 	forget_import(e, texture);
 	if (e->import_count == e->import_capacity) {
@@ -593,6 +603,9 @@ remember_import(struct b2l_eagl *e, GLuint texture, uint32_t surface, uint32_t w
 	e->imports[e->import_count].surface = surface;
 	e->imports[e->import_count].width = width;
 	e->imports[e->import_count].height = height;
+	e->imports[e->import_count].stride = stride;
+	e->imports[e->import_count].offset = offset;
+	e->imports[e->import_count].reference = reference;
 	e->imports[e->import_count].render_target = render_target;
 	e->import_count++;
 }
@@ -1065,6 +1078,28 @@ sampled_draw(struct b2l_eagl *e)
 	}
 }
 
+static GLuint framebuffer_texture(struct b2l_eagl *e, GLuint fbo);
+
+/* Which target each draw went to, for the frame line. */
+static void
+count_target(struct b2l_eagl *e)
+{
+	for (unsigned i = 0; i < e->frame_target_count; i++) {
+		if (e->frame_targets[i].fbo == e->draw_fbo) {
+			e->frame_targets[i].draws++;
+			return;
+		}
+	}
+	if (e->frame_target_count < sizeof(e->frame_targets) / sizeof(e->frame_targets[0])) {
+		struct b2l_eagl_import *import = import_for(e, framebuffer_texture(e, e->draw_fbo));
+
+		e->frame_targets[e->frame_target_count].fbo = e->draw_fbo;
+		e->frame_targets[e->frame_target_count].surface = import != NULL ? import->surface : 0;
+		e->frame_targets[e->frame_target_count].draws = 1;
+		e->frame_target_count++;
+	}
+}
+
 void
 b2l_gli_draw_arrays(GLIContext e, GLenum mode, GLint first, GLsizei count)
 {
@@ -1075,6 +1110,7 @@ b2l_gli_draw_arrays(GLIContext e, GLenum mode, GLint first, GLsizei count)
 		e->frame_vertices += (uint64_t)count;
 	}
 	sampled_draw(e);
+	count_target(e);
 	CALL_DrawArrays(d, (mode, first, count));
 	LEAVE(e);
 }
@@ -1089,6 +1125,7 @@ b2l_gli_draw_elements(GLIContext e, GLenum mode, GLsizei count, GLenum type, con
 		e->frame_vertices += (uint64_t)count;
 	}
 	sampled_draw(e);
+	count_target(e);
 	CALL_DrawElements(d, (mode, count, type, indices));
 	LEAVE(e);
 }
@@ -1790,31 +1827,31 @@ upload_plane(struct b2l_eagl *e, struct _glapi_table *d, GLenum target, void *su
 	return CALL_GetError(d, ()) == GL_NO_ERROR ? 0 : EINVAL;
 }
 
-/* What the CPU wrote into a surface at the moment the GPU is told to use it.
- * A black sample here means the surface was black before the GPU touched it;
- * content here with a black frame means the GPU read stale memory. */
+/* An 8x8 grid of a surface's memory, read by the CPU. The cache lines are
+ * invalidated first: the GPU wrote this if it is a render target, or another
+ * process wrote it if it is a sampled surface. This is the same memory the
+ * kernel copies to the panel, so it needs no GL state to be believed. */
 static void
-log_surface_content(struct b2l_eagl *e, void *surface, const struct b2l_eagl_surface *info, unsigned plane,
-    const char *what)
+invalidate_line(const void *at)
 {
-	uint32_t width = info->plane[plane].width, height = info->plane[plane].height;
-	uint32_t stride = info->plane[plane].stride, offset = info->plane[plane].offset;
-	unsigned nonblack = 0, brightest = 0, samples = 0;
-	uint32_t first = 0;
-	void *base = NULL;
-	bool verbose;
+#if defined(__aarch64__)
+	__asm__ volatile ("dc civac, %0" : : "r"(at));
+#else
+	(void)at;
+#endif
+}
 
-	if (width == 0 || height == 0 || stride < (uint64_t)width * 4 ||
-	    e->surface_ops.lock == NULL || e->surface_ops.lock(surface, &base) != 0 || base == NULL) {
-		return;
-	}
-	e->content_checks++;
-	/* Whole-screen surfaces are sampled a few times a second; the small
-	 * ones (icons, status bar) once, if the report budget allows. */
-	verbose = width >= 512 ? (e->content_checks % 24) == 0 : e->surface_reports < B2L_EAGL_REPORTS;
-	if (!verbose) {
-		e->surface_ops.unlock(surface);
-		return;
+static bool
+sample_plane(struct b2l_eagl *e, void *reference, uint32_t width, uint32_t height, uint32_t stride,
+    uint32_t offset, unsigned *nonblack, unsigned *brightest)
+{
+	void *base = NULL;
+	unsigned count = 0, peak = 0;
+
+	*nonblack = *brightest = 0;
+	if (width == 0 || height == 0 || stride < (uint64_t)width * 4 || e->surface_ops.lock == NULL ||
+	    e->surface_ops.lock(reference, &base) != 0 || base == NULL) {
+		return false;
 	}
 	for (unsigned gy = 0; gy < 8; gy++) {
 		for (unsigned gx = 0; gx < 8; gx++) {
@@ -1824,20 +1861,47 @@ log_surface_content(struct b2l_eagl *e, void *surface, const struct b2l_eagl_sur
 			uint32_t px;
 			unsigned value;
 
-			__asm__ volatile ("dc civac, %0" : : "r"(at));
+			invalidate_line(at);
 			memcpy(&px, at, 4);
 			value = px & 0xff;
 			if (((px >> 8) & 0xff) > value) value = (px >> 8) & 0xff;
 			if (((px >> 16) & 0xff) > value) value = (px >> 16) & 0xff;
-			if (value > 8) nonblack++;
-			if (value > brightest) brightest = value;
-			if (samples++ == 0) first = px;
+			if (value > 8) count++;
+			if (value > peak) peak = value;
 		}
 	}
+#if defined(__aarch64__)
 	__asm__ volatile ("dsb sy" ::: "memory");
-	b2l_drm_logf("eagl: %s content #%llu surface %u %ux%u nonblack %u/64 brightest %u first 0x%08x",
-	    what, (unsigned long long)e->content_checks, info->id, width, height, nonblack, brightest, first);
-	e->surface_ops.unlock(surface);
+#endif
+	e->surface_ops.unlock(reference);
+	*nonblack = count;
+	*brightest = peak;
+	return true;
+}
+
+/* What the CPU wrote into a surface at the moment the GPU is told to use it.
+ * A black sample here means the surface was black before the GPU touched it;
+ * content here with a black frame means the GPU read stale memory. */
+static void
+log_surface_content(struct b2l_eagl *e, void *surface, const struct b2l_eagl_surface *info, unsigned plane,
+    const char *what)
+{
+	uint32_t width = info->plane[plane].width, height = info->plane[plane].height;
+	unsigned nonblack = 0, brightest = 0;
+	bool verbose;
+
+	e->content_checks++;
+	/* Whole-screen surfaces are sampled a few times a second; the small
+	 * ones (icons, status bar) once, if the report budget allows. */
+	verbose = width >= 512 ? (e->content_checks % 24) == 0 : e->surface_reports < B2L_EAGL_REPORTS;
+	if (!verbose) {
+		return;
+	}
+	if (sample_plane(e, surface, width, height, info->plane[plane].stride, info->plane[plane].offset,
+	    &nonblack, &brightest)) {
+		b2l_drm_logf("eagl: %s content #%llu surface %u %ux%u nonblack %u/64 brightest %u",
+		    what, (unsigned long long)e->content_checks, info->id, width, height, nonblack, brightest);
+	}
 }
 
 static int
@@ -1879,7 +1943,7 @@ surface_texture(struct b2l_eagl *e, GLenum target, void *surface, unsigned plane
 	error = ((e->options & B2L_EAGL_OPTION_NO_IMPORT) && !render_target) ? ENOTSUP : b2l_gl_tex_plane(e->gl, target, &p);
 	if (error == 0) {
 		remember_import(e, (GLuint)bound, info.id, info.plane[plane].width, info.plane[plane].height,
-		    render_target);
+		    info.plane[plane].stride, info.plane[plane].offset, surface, render_target);
 		if (render_target) {
 			b2l_drm_surface_set_target(b2l_gl_device(), info.id, 1);
 		}
@@ -2049,14 +2113,14 @@ framebuffer_texture(struct b2l_eagl *e, GLuint fbo)
  * the GPU has finished.
  */
 static void
-frame_diagnostics(struct b2l_eagl *e, struct _glapi_table *d)
+frame_diagnostics(struct b2l_eagl *e)
 {
 	uint64_t frame = ++e->frames;
 	GLuint texture = framebuffer_texture(e, e->draw_fbo);
 	struct b2l_eagl_import *target = import_for(e, texture);
 	uint32_t surface = target != NULL ? target->surface : 0;
 
-	if (frame <= 12 || frame % 60 == 0) {
+	if (frame <= 12 || frame % 20 == 0) {
 		char sampled[96] = "";
 		int at = 0;
 
@@ -2078,62 +2142,82 @@ frame_diagnostics(struct b2l_eagl *e, struct _glapi_table *d)
 			}
 			at += n;
 		}
+		char targets[96] = "";
+		int sat = 0;
+
+		for (unsigned i = 0; i < e->frame_target_count && (size_t)sat < sizeof(targets); i++) {
+			int n = snprintf(targets + sat, sizeof(targets) - (size_t)sat, " %u:%u:%llu",
+			    e->frame_targets[i].fbo, e->frame_targets[i].surface,
+			    (unsigned long long)e->frame_targets[i].draws);
+			if (n < 0) {
+				break;
+			}
+			sat += n;
+		}
 		b2l_drm_logf("eagl: frame %llu fbo %u texture %u surface %u viewport %d,%d %dx%d "
 		    "draws %llu verts %llu clears %llu whole %llu textures %llu scissors %llu "
-		    "sampled %llu [%s ]",
+		    "sampled %llu [%s ] targets [%s ]",
 		    (unsigned long long)frame, e->draw_fbo, texture, surface,
 		    e->viewport[0], e->viewport[1], e->viewport[2], e->viewport[3],
 		    (unsigned long long)e->frame_draws, (unsigned long long)e->frame_vertices,
 		    (unsigned long long)e->frame_clears, (unsigned long long)e->frame_full_clears,
 		    (unsigned long long)e->frame_textures, (unsigned long long)e->frame_scissors,
-		    (unsigned long long)e->frame_sampled_draws, sampled);
+		    (unsigned long long)e->frame_sampled_draws, sampled, targets);
 	}
-	/* The probe reads back what the finished frame left in its own target,
-	 * sized from the surface rather than the viewport: Core Animation does
-	 * not set a viewport for the display surfaces. */
-	if ((e->options & B2L_EAGL_OPTION_PROBE) != 0 && e->probes < 120 && target != NULL &&
-	    frame % 8 == 0 && target->width > 0 && target->height > 0) {
-		unsigned nonblack = 0, brightest = 0;
+	/* The probe reads what the frame left in the memory of every whole-screen
+	 * render target, straight from the surface mapping. That is the same
+	 * memory the kernel copies to the panel, so a black sample here with a
+	 * black shot means the renderer drew nothing; content here with a black
+	 * shot means the copy or the presented buffer is at fault. */
+	if ((e->options & B2L_EAGL_OPTION_PROBE) != 0 && e->probes < 160 && frame % 8 == 0) {
+		char parts[192] = "";
+		int at = 0;
+		unsigned probed = 0;
 
-		e->probes++;
-		for (unsigned i = 0; i < 64; i++) {
-			GLubyte pixel[4] = { 0, 0, 0, 0 };
-			GLint x = (GLint)((int64_t)target->width * (2 * (i % 8) + 1) / 16);
-			GLint y = (GLint)((int64_t)target->height * (2 * (i / 8) + 1) / 16);
-			unsigned value;
+		for (unsigned i = 0; i < e->import_count && probed < 4; i++) {
+			struct b2l_eagl_import *import = &e->imports[i];
+			unsigned nonblack = 0, brightest = 0;
+			int n;
 
-			CALL_ReadPixels(d, (x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel));
-			value = pixel[0] > pixel[1] ? pixel[0] : pixel[1];
-			if (pixel[2] > value) {
-				value = pixel[2];
+			if (!import->render_target || import->width < 512 || import->reference == NULL) {
+				continue;
 			}
-			if (value > brightest) {
-				brightest = value;
+			if (!sample_plane(e, import->reference, import->width, import->height, import->stride,
+			    import->offset, &nonblack, &brightest)) {
+				continue;
 			}
-			if (value > 8) {
-				nonblack++;
+			probed++;
+			n = snprintf(parts + at, sizeof(parts) - (size_t)at, " %u=%u/64,%u",
+			    import->surface, nonblack, brightest);
+			if (n < 0) {
+				break;
+			}
+			at += n;
+			if ((size_t)at >= sizeof(parts)) {
+				break;
 			}
 		}
-		b2l_drm_logf("eagl: probe frame %llu fbo %u surface %u %ux%u nonblack %u/64 brightest %u",
-		    (unsigned long long)frame, e->draw_fbo, surface, target->width, target->height, nonblack,
-		    brightest);
+		if (probed > 0) {
+			e->probes++;
+			b2l_drm_logf("eagl: probe frame %llu fbo %u [%s ]", (unsigned long long)frame,
+			    e->draw_fbo, parts);
+		}
 	}
 	e->frame_draws = e->frame_vertices = e->frame_clears = 0;
 	e->frame_full_clears = e->frame_textures = e->frame_scissors = 0;
 	e->frame_sampled_draws = 0;
 	e->frame_sampled_count = 0;
+	e->frame_target_count = 0;
 }
 
 void
 b2l_eagl_finish(struct b2l_eagl *e)
 {
-	struct _glapi_table *d;
-
 	pthread_mutex_lock(&e->lock);
 	e->stats.flushes++;
 	b2l_gl_finish(e->gl);
-	d = b2l_gl_make_current(e->gl);
-	frame_diagnostics(e, d);
+	b2l_gl_make_current(e->gl);
+	frame_diagnostics(e);
 	pthread_mutex_unlock(&e->lock);
 }
 
