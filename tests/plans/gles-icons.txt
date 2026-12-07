@@ -1,0 +1,14 @@
+# Verify that format-less 87x87 icon surfaces (Settings rows) now render
+# instead of sampling as black squares. GPU path, Settings open, settled.
+bootarg b2l_gles=1
+frames 8 420000
+sleep 20000
+settle 2000 20000
+key home
+settle 1500 15000
+shot home
+tap 202 384
+sleep 8000
+settle 3000 20000
+shot settings
+restart
