@@ -1,14 +1,26 @@
-# Verify that format-less 87x87 icon surfaces (Settings rows) now render
-# instead of sampling as black squares. GPU path, Settings open, settled.
+# Verify the format-less-surface and 64-byte-row fixes on the GPU path:
+# Settings row icons, the Spotlight suggestion icon and template glyphs
+# (clear button, globe/emoji key) must draw instead of black/white squares.
 bootarg b2l_gles=1
+bootarg b2l_gles_flags=514
 frames 8 420000
-sleep 20000
-settle 2000 20000
+sleep 30000
+settle 3000 30000
 key home
 settle 1500 15000
-shot home
+swipe 720 2903 720 1300 180
+settle 2000 20000
 tap 202 384
-sleep 8000
+sleep 10000
 settle 3000 20000
 shot settings
+sleep 5000
+settle 2000 20000
+shot settings2
+key home
+settle 2000 20000
+swipe 720 700 720 1900 300
+sleep 3000
+settle 3000 20000
+shot search
 restart

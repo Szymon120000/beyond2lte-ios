@@ -325,9 +325,22 @@ b2l_surface_layout(B2LSurface *s, OSDictionary *props)
 	if (s->bytesPerRow < (uint64_t)b2l_div_up(s->width, s->elementWidth) * s->bytesPerElement) {
 		return kIOReturnBadArgument;
 	}
+	/*
+	 * The Mali cannot sample or render into rows that are not a multiple
+	 * of 64 bytes, so a surface that arrives with a row length of its own
+	 * and no explicit plane (87x87 Settings icons at 348 bytes, 50x50 and
+	 * 81x81 template layers at 224 and 352) is rounded up here and the
+	 * rounded length is what IOSurfaceGetBytesPerRow reports. Clients
+	 * read the row length after creation, so this changes no data they
+	 * write. Explicit plane arrays keep their offsets and are left alone.
+	 */
+	OSArray *planes = OSDynamicCast(OSArray, props->getObject("IOSurfacePlaneInfo"));
+	if (planes == NULL && s->bytesPerRow % B2L_SURFACE_ROW_ALIGN != 0) {
+		s->bytesPerRow = (s->bytesPerRow + B2L_SURFACE_ROW_ALIGN - 1) &
+		    ~(uint32_t)(B2L_SURFACE_ROW_ALIGN - 1);
+	}
 	end = (uint64_t)s->offset + (uint64_t)s->bytesPerRow * b2l_div_up(s->height, s->elementHeight);
 
-	OSArray *planes = OSDynamicCast(OSArray, props->getObject("IOSurfacePlaneInfo"));
 	s->planeCount = 0;
 	if (planes != NULL) {
 		uint64_t next = s->offset;

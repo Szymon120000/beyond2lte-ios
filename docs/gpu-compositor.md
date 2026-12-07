@@ -220,7 +220,7 @@ absorbed in the entries:
 | BGRA data into an `GL_RGBA` texture | internal format `GL_BGRA_EXT` |
 | Apple pixel-store and texture parameters | dropped |
 | `finish_object_APPLE` | `glFinish` |
-| a surface whose rows are not a multiple of 64 bytes | uploaded when only sampled; refused as a render target |
+| a surface whose rows are not a multiple of 64 bytes | rows rounded up to 64 at creation when it has no explicit plane; otherwise uploaded when only sampled, refused as a render target |
 | a float written `1.h` in one generated shader | `1.0` |
 | a sample variable used without its line (reported by the d200p fork) | when the compiler says exactly that, the sampler, coordinate and sample are added and the shader compiled again |
 
