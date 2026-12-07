@@ -1,0 +1,32 @@
+# gles-tour-awake.txt with the frame diagnostics only (flag 512): sampled
+# surfaces are imported in place, as they are on the normal path, and each
+# finished frame's render target is probed. This is the baseline the upload
+# run (flag 514) is compared against.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=512
+# Lock screen, home, search, Settings and a scroll. Display is 1440x2904.
+trace PosterBoard
+frames 8 420000
+sleep 5000
+key home
+settle 1500 15000
+shot lock
+swipe 720 2903 720 1300 180
+settle 1500 15000
+shot home
+swipe 720 700 720 1900 300
+sleep 2000
+shot search
+key home
+settle 1500 15000
+tap 202 384
+sleep 2000
+settle 1500 15000
+shot settings
+swipe 720 2200 720 900 400
+settle 1500 15000
+shot scrolled
+key home
+settle 1500 15000
+shot home2
+restart
