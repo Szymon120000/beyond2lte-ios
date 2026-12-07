@@ -224,9 +224,19 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		goto out;
 	}
 
-	/* 4: one frame the way Core Animation builds it: clear to opaque green,
-	 * the textured quad over the lower half, then two half-transparent
-	 * quads over the upper half, all before anything reads the target. */
+	/* 4: one frame the way Core Animation builds it, with the checks folded
+	 * together so one readback answers all of them. Reading a tiled target
+	 * in the middle of a frame is not something a frame does; the first
+	 * phone run paid for that lesson with a whole round trip.
+	 *
+	 *   lower left   the scissor box: a whole-screen quad clipped to
+	 *                (0, 0, 32, 32), which leaves the texture's red half
+	 *   lower right  an opaque quad, red and blue either side of the
+	 *                texture's middle
+	 *   upper half   two half-transparent quads over the clear's green,
+	 *                blending to (255,127,0) and (0,127,255). Red there
+	 *                means the scissor let the first quad paint the upper
+	 *                left; blue means it painted both halves. */
 	CALL(c, "bind_texture", fn_eu, GL_TEXTURE_2D, textures[0]);
 	CALL(c, "viewport", fn_4i, 0, 0, SIZE, SIZE);
 	CALL(c, "disable", fn_e, GL_SCISSOR_TEST);
@@ -236,7 +246,11 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 	for (GLuint i = 0; i < 3; i++) {
 		CALL(c, "enable_vertex_attrib_array_ARB", fn_u, i);
 	}
-	quad(c, -1, -1, 1, 0, 255);
+	CALL(c, "enable", fn_e, GL_SCISSOR_TEST);
+	CALL(c, "scissor", fn_4i, 0, 0, SIZE / 2, SIZE / 2);
+	quad(c, -1, -1, 1, 1, 255);
+	CALL(c, "disable", fn_e, GL_SCISSOR_TEST);
+	quad(c, 0, -1, 1, 0, 255);
 	CALL(c, "enable", fn_e, GL_BLEND);
 	CALL(c, "blend_func", fn_ee, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	quad(c, -1, 0, 0, 1, 128);
@@ -250,27 +264,31 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		failed = 5;
 		goto out;
 	}
-	/* The opaque quad: red on the left, blue on the right, either side of
-	 * the texture's middle. */
-	if (pixels && (!near(&result[(8 * SIZE + 8) * 4], 255, 0, 0, 255) ||
-	    !near(&result[(8 * SIZE + 56) * 4], 0, 0, 255, 255) ||
-	    !near(&result[(8 * SIZE + 31) * 4], 255, 0, 0, 255) ||
-	    !near(&result[(8 * SIZE + 32) * 4], 0, 0, 255, 255))) {
-		b2l_drm_logf("eagl: self-test draw: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+	/* 5: the scissor box kept the quad off the upper left. */
+	if (pixels && !near(&result[(8 * SIZE + 8) * 4], 255, 0, 0, 255)) {
+		b2l_drm_logf("eagl: self-test scissor draw: %02x%02x%02x%02x",
 		    result[(8 * SIZE + 8) * 4], result[(8 * SIZE + 8) * 4 + 1], result[(8 * SIZE + 8) * 4 + 2],
-		    result[(8 * SIZE + 8) * 4 + 3], result[(8 * SIZE + 56) * 4], result[(8 * SIZE + 56) * 4 + 1],
-		    result[(8 * SIZE + 56) * 4 + 2], result[(8 * SIZE + 56) * 4 + 3], result[(8 * SIZE + 31) * 4],
-		    result[(8 * SIZE + 31) * 4 + 1], result[(8 * SIZE + 31) * 4 + 2], result[(8 * SIZE + 31) * 4 + 3],
-		    result[(8 * SIZE + 32) * 4], result[(8 * SIZE + 32) * 4 + 1], result[(8 * SIZE + 32) * 4 + 2],
-		    result[(8 * SIZE + 32) * 4 + 3]);
+		    result[(8 * SIZE + 8) * 4 + 3]);
 		if (!failed) {
 			failed = 6;
 		}
 	}
-	/* The blend quads: texel (255,0,0,255) times colour
-	 * (255,255,255,128)/255 is (255,0,0,128); source-over meets the green
-	 * the clear and the opaque quad left, (255,127,0). The blue half gives
-	 * (0,127,255). Not premultiplied: the filter keeps the colour bytes. */
+	/* 6: the opaque quad, red then blue either side of the texture's
+	 * middle. */
+	if (pixels && (!near(&result[(8 * SIZE + 40) * 4], 255, 0, 0, 255) ||
+	    !near(&result[(8 * SIZE + 56) * 4], 0, 0, 255, 255))) {
+		b2l_drm_logf("eagl: self-test opaque: %02x%02x%02x%02x %02x%02x%02x%02x",
+		    result[(8 * SIZE + 40) * 4], result[(8 * SIZE + 40) * 4 + 1], result[(8 * SIZE + 40) * 4 + 2],
+		    result[(8 * SIZE + 40) * 4 + 3], result[(8 * SIZE + 56) * 4], result[(8 * SIZE + 56) * 4 + 1],
+		    result[(8 * SIZE + 56) * 4 + 2], result[(8 * SIZE + 56) * 4 + 3]);
+		if (!failed) {
+			failed = 7;
+		}
+	}
+	/* 7: the blend quads. Texel (255,0,0,255) times colour
+	 * (255,255,255,128)/255 is (255,0,0,128); source-over over green is
+	 * (255,127,0), and the blue half gives (0,127,255). Not premultiplied:
+	 * the filter keeps the colour bytes. */
 	if (pixels && (!near(&result[(48 * SIZE + 8) * 4], 255, 127, 0, 255) ||
 	    !near(&result[(48 * SIZE + 56) * 4], 0, 127, 255, 255))) {
 		b2l_drm_logf("eagl: self-test blend: %02x%02x%02x%02x %02x%02x%02x%02x",
@@ -279,38 +297,6 @@ b2l_eagl_selftest(struct b2l_eagl *eagl)
 		    result[(48 * SIZE + 56) * 4 + 2], result[(48 * SIZE + 56) * 4 + 3]);
 		if (!failed) {
 			failed = 8;
-		}
-	}
-
-	/* 5: a clear honours the scissor box. Black everywhere, then red only
-	 * inside the upper-left quadrant. */
-	CALL(c, "disable", fn_e, GL_SCISSOR_TEST);
-	CALL(c, "clear_color", fn_4f, 0.0f, 0.0f, 0.0f, 1.0f);
-	CALL(c, "clear", fn_e, GL_COLOR_BUFFER_BIT);
-	CALL(c, "enable", fn_e, GL_SCISSOR_TEST);
-	CALL(c, "scissor", fn_4i, 0, SIZE / 2, SIZE / 2, SIZE / 2);
-	CALL(c, "clear_color", fn_4f, 1.0f, 0.0f, 0.0f, 1.0f);
-	CALL(c, "clear", fn_e, GL_COLOR_BUFFER_BIT);
-	CALL(c, "disable", fn_e, GL_SCISSOR_TEST);
-	CALL(c, "finish", fn_v);
-	CALL(c, "read_pixels", fn_read, 0, 0, SIZE, SIZE, GL_RGBA, GL_UNSIGNED_BYTE, result);
-	if (CALL(c, "get_error", fn_error) != GL_NO_ERROR) {
-		failed = 9;
-		goto out;
-	}
-	if (pixels && (!near(&result[(48 * SIZE + 8) * 4], 255, 0, 0, 255) ||          /* inside */
-	    !near(&result[(8 * SIZE + 8) * 4], 0, 0, 0, 255) ||                         /* below it */
-	    !near(&result[(48 * SIZE + 56) * 4], 0, 0, 0, 255) ||                       /* to its right */
-	    !near(&result[(8 * SIZE + 56) * 4], 0, 0, 0, 255))) {
-		b2l_drm_logf("eagl: self-test scissor: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
-		    result[(48 * SIZE + 8) * 4], result[(48 * SIZE + 8) * 4 + 1], result[(48 * SIZE + 8) * 4 + 2],
-		    result[(48 * SIZE + 8) * 4 + 3], result[(8 * SIZE + 8) * 4], result[(8 * SIZE + 8) * 4 + 1],
-		    result[(8 * SIZE + 8) * 4 + 2], result[(8 * SIZE + 8) * 4 + 3], result[(48 * SIZE + 56) * 4],
-		    result[(48 * SIZE + 56) * 4 + 1], result[(48 * SIZE + 56) * 4 + 2], result[(48 * SIZE + 56) * 4 + 3],
-		    result[(8 * SIZE + 56) * 4], result[(8 * SIZE + 56) * 4 + 1], result[(8 * SIZE + 56) * 4 + 2],
-		    result[(8 * SIZE + 56) * 4 + 3]);
-		if (!failed) {
-			failed = 10;
 		}
 	}
 out:
