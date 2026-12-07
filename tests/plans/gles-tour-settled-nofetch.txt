@@ -1,0 +1,44 @@
+# Same run as gles-tour-settled.txt, but the window server is not offered
+# framebuffer fetch: if the Settings window composes from its own colour
+# attachment instead of gl_LastFragData, this plan tells us by showing the
+# screen. The two plans differ only in that bit, so a difference in the shots
+# is attributable to framebuffer fetch alone.
+# Flags: 512 probe the display buffers, 16 do not offer framebuffer fetch,
+# 2 upload sampled surfaces.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=530
+frames 8 420000
+sleep 30000
+settle 3000 30000
+key home
+settle 1500 15000
+shot lock
+swipe 720 2903 720 1300 180
+settle 2000 20000
+shot home
+key home
+settle 1500 15000
+tap 202 384
+sleep 8000
+settle 2000 20000
+shot set8
+sleep 6000
+settle 2000 20000
+shot set14
+sleep 8000
+settle 2000 20000
+shot set22
+sleep 10000
+settle 2000 20000
+shot set32
+sleep 13000
+settle 2000 20000
+shot set45
+sleep 15000
+settle 2000 20000
+shot set60
+key home
+sleep 6000
+settle 2000 20000
+shot home2
+restart

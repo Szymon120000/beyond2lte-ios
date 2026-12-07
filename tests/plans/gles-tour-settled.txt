@@ -1,0 +1,41 @@
+# The probe run showed the Settings tap starts the app only ~10 s later, after
+# the tour had already taken its last shot and restarted. Wait for the launch,
+# and take timed shots so the moment the window appears (if it does) is visible.
+# Flags: 512 probe the display buffers, 2 upload sampled surfaces.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=514
+frames 8 420000
+sleep 30000
+settle 3000 30000
+key home
+settle 1500 15000
+shot lock
+swipe 720 2903 720 1300 180
+settle 2000 20000
+shot home
+key home
+settle 1500 15000
+tap 202 384
+sleep 8000
+settle 2000 20000
+shot set8
+sleep 6000
+settle 2000 20000
+shot set14
+sleep 8000
+settle 2000 20000
+shot set22
+sleep 10000
+settle 2000 20000
+shot set32
+sleep 13000
+settle 2000 20000
+shot set45
+sleep 15000
+settle 2000 20000
+shot set60
+key home
+sleep 6000
+settle 2000 20000
+shot home2
+restart

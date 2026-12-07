@@ -47,6 +47,7 @@ typedef struct b2l_eagl *GLIContext;
 #define GL_BGRA_EXT 0x80E1
 #endif
 #define B2L_GL_TEXTURE_BINDING_2D       0x8069
+#define B2L_GL_UNPACK_ROW_LENGTH        0x0CF2
 #define B2L_EAGL_SUMMARY_NS             5000000000ull
 #define B2L_EAGL_LOG_CHUNK              180
 #define B2L_EAGL_MAX_SHADERS            64      /* being built at one time */
@@ -95,7 +96,7 @@ struct b2l_eagl {
 	uint64_t frame_sampled_draws;
 	uint32_t frame_sampled_surfaces[4];
 	unsigned frame_sampled_count;
-	uint64_t content_checks;
+	uint64_t content_checks, upload_checks;
 	/* Where the frame's draws went: fbo, the surface behind it, and how many
 	 * draws each got. A frame is usually spread over two display buffers. */
 	struct {
@@ -746,6 +747,9 @@ internal_format_for(GLenum internalformat, GLenum format)
 	return internalformat;
 }
 
+static void log_upload_content(struct b2l_eagl *e, struct _glapi_table *d, const char *what, GLsizei width,
+    GLsizei height, GLenum format, GLenum type, const GLvoid *pixels);
+
 void
 b2l_gli_tex_image2D(GLIContext e, GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height,
     GLint border, GLenum format, GLenum type, const GLvoid *pixels)
@@ -767,6 +771,9 @@ b2l_gli_tex_image2D(GLIContext e, GLenum target, GLint level, GLenum internalfor
 			forget_import(e, (GLuint)bound);
 		}
 	}
+	if (level == 0 && target == GL_TEXTURE_2D) {
+		log_upload_content(e, d, "texImage", width, height, format, type, pixels);
+	}
 	CALL_TexImage2D(d, (target, level, (GLint)internal_format_for(internalformat, format), width, height, border,
 	    format, type, pixels));
 	LEAVE(e);
@@ -777,6 +784,9 @@ b2l_gli_tex_sub_image2D(GLIContext e, GLenum target, GLint level, GLint xoffset,
     GLsizei height, GLenum format, GLenum type, const GLvoid *pixels)
 {
 	ENTER(e);
+	if (target == GL_TEXTURE_2D && level == 0) {
+		log_upload_content(e, d, "texSubImage", width, height, format, type, pixels);
+	}
 	CALL_TexSubImage2D(d, (target, level, xoffset, yoffset, width, height, format, type, pixels));
 	LEAVE(e);
 }
@@ -1841,21 +1851,16 @@ invalidate_line(const void *at)
 #endif
 }
 
-static bool
-sample_plane(struct b2l_eagl *e, void *reference, uint32_t width, uint32_t height, uint32_t stride,
-    uint32_t offset, unsigned *nonblack, unsigned *brightest)
+static void
+sample_grid(const uint8_t *base, uint32_t width, uint32_t height, uint32_t stride, uint32_t offset,
+    unsigned *nonblack, unsigned *brightest)
 {
-	void *base = NULL;
 	unsigned count = 0, peak = 0;
 
 	*nonblack = *brightest = 0;
-	if (width == 0 || height == 0 || stride < (uint64_t)width * 4 || e->surface_ops.lock == NULL ||
-	    e->surface_ops.lock(reference, &base) != 0 || base == NULL) {
-		return false;
-	}
 	for (unsigned gy = 0; gy < 8; gy++) {
 		for (unsigned gx = 0; gx < 8; gx++) {
-			const uint8_t *at = (const uint8_t *)base + (size_t)offset +
+			const uint8_t *at = base + (size_t)offset +
 			    (size_t)((2 * gy + 1) * height / 16) * stride +
 			    (size_t)((2 * gx + 1) * width / 16) * 4;
 			uint32_t px;
@@ -1870,6 +1875,23 @@ sample_plane(struct b2l_eagl *e, void *reference, uint32_t width, uint32_t heigh
 			if (value > peak) peak = value;
 		}
 	}
+	*nonblack = count;
+	*brightest = peak;
+}
+
+static bool
+sample_plane(struct b2l_eagl *e, void *reference, uint32_t width, uint32_t height, uint32_t stride,
+    uint32_t offset, unsigned *nonblack, unsigned *brightest)
+{
+	void *base = NULL;
+	unsigned count = 0, peak = 0;
+
+	*nonblack = *brightest = 0;
+	if (width == 0 || height == 0 || stride < (uint64_t)width * 4 || e->surface_ops.lock == NULL ||
+	    e->surface_ops.lock(reference, &base) != 0 || base == NULL) {
+		return false;
+	}
+	sample_grid(base, width, height, stride, offset, &count, &peak);
 #if defined(__aarch64__)
 	__asm__ volatile ("dsb sy" ::: "memory");
 #endif
@@ -1877,6 +1899,35 @@ sample_plane(struct b2l_eagl *e, void *reference, uint32_t width, uint32_t heigh
 	*nonblack = count;
 	*brightest = peak;
 	return true;
+}
+
+/* What a layer upload is about to hand the GPU. A black source here means the
+ * window was composed from an empty surface; content here with a black window
+ * means the upload or the draw dropped it. */
+static void
+log_upload_content(struct b2l_eagl *e, struct _glapi_table *d, const char *what, GLsizei width, GLsizei height,
+    GLenum format, GLenum type, const GLvoid *pixels)
+{
+	GLint row_length = 0;
+	unsigned nonblack = 0, brightest = 0;
+	uint32_t stride;
+
+	if (pixels == NULL || type != GL_UNSIGNED_BYTE || (format != GL_RGBA && format != GL_BGRA_EXT) ||
+	    width < 256 || height < 256) {
+		return;
+	}
+	e->upload_checks++;
+	if (e->upload_checks > 8 && (e->upload_checks % 30) != 0) {
+		return;
+	}
+	CALL_GetIntegerv(d, (B2L_GL_UNPACK_ROW_LENGTH, &row_length));
+	stride = (uint32_t)(row_length > 0 ? row_length : width) * 4;
+	sample_grid(pixels, (uint32_t)width, (uint32_t)height, stride, 0, &nonblack, &brightest);
+#if defined(__aarch64__)
+	__asm__ volatile ("dsb sy" ::: "memory");
+#endif
+	b2l_drm_logf("eagl: %s content #%llu %dx%d format 0x%x nonblack %u/64 brightest %u",
+	    what, (unsigned long long)e->upload_checks, (int)width, (int)height, (unsigned)format, nonblack, brightest);
 }
 
 /* What the CPU wrote into a surface at the moment the GPU is told to use it.
