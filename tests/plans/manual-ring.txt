@@ -1,0 +1,13 @@
+# Verify a freshly built kernel boots on the translator path (GLES stays
+# opt-in), the Volume Down capture ring initialises, and both an early iOS
+# frame and the settled home screen render. Ends by returning to TWRP.
+frames 1 420000
+shot first
+frames 8 300000
+sleep 20000
+settle 2000 20000
+shot boot
+key home
+settle 1000 15000
+shot home
+restart

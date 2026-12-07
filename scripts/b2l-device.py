@@ -93,9 +93,24 @@ def capture_region(d):
     return dev, start
 
 
+def host_compiler():
+    """The host C compiler for the plan check, never the cross toolchain.
+
+    A theos or Android clang on PATH rejects host flags such as --eh-frame-hdr,
+    so use a system compiler unless B2L_CC says otherwise.
+    """
+    wanted = os.environ.get("B2L_CC")
+    if wanted:
+        return wanted
+    for candidate in ("/usr/bin/clang", "/usr/bin/gcc", "/usr/bin/cc"):
+        if Path(candidate).exists():
+            return candidate
+    return "cc"
+
+
 def check_plan(text):
     """Run the kernel's parser on the host before the phone ever sees the plan."""
-    import ctypes, os
+    import ctypes
     lib = ROOT / "out/tests/libb2lplan.dylib"
     header = ROOT / "common/test/b2l_plan.h"
     if not lib.exists() or lib.stat().st_mtime < header.stat().st_mtime:
@@ -104,10 +119,15 @@ def check_plan(text):
         src.write_text('#include "b2l_plan.h"\nstatic struct b2l_plan p;\n'
                        'unsigned check(const char *t, unsigned n, unsigned *count)'
                        '{unsigned l=b2l_plan_parse(t,n,&p);*count=p.count;return l;}\n')
-        subprocess.run(["clang", "-shared", "-O1", "-I", str(header.parent), str(src), "-o", str(lib)], check=True)
+        subprocess.run([host_compiler(), "-shared", "-O1", "-I", str(header.parent), str(src), "-o", str(lib)], check=True)
     f = ctypes.CDLL(str(lib)).check
+    f.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+    f.restype = ctypes.c_uint
     count = ctypes.c_uint()
-    line = f(text, len(text), ctypes.byref(count))
+    # ctypes passes a str as wchar_t*, which the C parser reads as a NUL after
+    # the first byte; the plan is UTF-8 bytes like the kernel sees them.
+    raw = text if isinstance(text, bytes) else text.encode("utf-8")
+    line = f(raw, len(raw), ctypes.byref(count))
     if line:
         sys.exit(f"plan rejected at line {line}")
     return count.value

@@ -1,0 +1,13 @@
+# End-to-end Volume Down capture. The 45 s sleep after the home screen
+# settles is the window for a person to hold Volume Down for about two
+# seconds; the kernel should log "B2L SHOT: saved" and the capture is fetched
+# from the manual ring after this plan restarts into TWRP.
+frames 8 420000
+sleep 20000
+settle 2000 20000
+shot before
+key home
+settle 1500 15000
+sleep 45000
+shot after
+restart
