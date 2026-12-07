@@ -25,6 +25,8 @@ void b2l_hid_touch(int f,int d,int x,int y){delivered.emplace_back(f,d,x,y);}
 void b2l_power_request_recovery(const char*){};
 void IOLog(const char*,...){}
 void b2l_diag_record(const char*,...){}
+static int shotRequests=0;
+int b2l_manual_shot_request(void){++shotRequests;return 0;}
 using Event=std::array<uint8_t,8>;
 struct Read{uint8_t cmd;std::vector<uint8_t> bytes;bool ok;};
 static Event event(unsigned action,unsigned x,unsigned y,unsigned remaining){
@@ -38,6 +40,7 @@ public:
  B2L_SEC_TS_POINTER pointer={};
  uint64_t pollCount=0,eventCount=0,updateCount=0,bulkCount=0,transferFailures=0;
  uint64_t lastPollStart=0,lastDiagnostic=0,maxPollGapUS=0,maxPollWorkUS=0,chordStart=0;
+ uint64_t volumeDownStart=0;bool volumeShotSent=false;
  unsigned maxPending=0,quiesced=0;
  unsigned rawLogs=0,statusLogs=0,statusRawLogs=0,clears=0;
  uint64_t lastResetUS=0;
@@ -132,6 +135,27 @@ int main(){
  // Diagnostics expose scheduling gaps without changing GPIO debounce cadence.
  {B2LInput s;s.add(0x60,{Event{}});B2LInput::poll(&s,&timer);tick+=75000;
   s.add(0x60,{Event{}});B2LInput::poll(&s,&timer);assert(s.maxPollGapUS>=75000&&s.maxPollWorkUS&&timer.ms==20);}
+  // Volume Down held for 1.5 s requests one capture; the key still passes
+  // through and the request is not repeated while the same hold continues.
+  {B2LInput s;shotRequests=0;
+   s.backing[0x44]|=1u<<4;                 /* power up */
+   s.backing[4]|=(1u<<3)|(1u<<6);          /* volume up and home up */
+   s.backing[4]&=~(1u<<4);                 /* volume down pressed */
+   s.add(0x60,{Event{}});s.add(0x60,{Event{}});s.add(0x60,{Event{}});s.add(0x60,{Event{}});
+   B2LInput::poll(&s,&timer);B2LInput::poll(&s,&timer);assert(!shotRequests);
+   tick+=1500000;B2LInput::poll(&s,&timer);assert(shotRequests==1);
+   tick+=1500000;B2LInput::poll(&s,&timer);assert(shotRequests==1);
+  }
+  // A short Volume Down press releases before the threshold: no capture.
+  {B2LInput s;shotRequests=0;
+   s.backing[0x44]|=1u<<4;s.backing[4]|=(1u<<3)|(1u<<6);
+   s.backing[4]&=~(1u<<4);
+   for(unsigned i=0;i<6;i++)s.add(0x60,{Event{}});
+   B2LInput::poll(&s,&timer);B2LInput::poll(&s,&timer);assert(!shotRequests);
+   s.backing[4]|=1u<<4;                    /* volume down released */
+   B2LInput::poll(&s,&timer);B2LInput::poll(&s,&timer);
+   tick+=1500000;B2LInput::poll(&s,&timer);assert(!shotRequests);
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='b2l-input-poll-') as td:

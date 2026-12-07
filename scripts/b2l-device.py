@@ -12,6 +12,7 @@
   cycle IMAGE --run S         flash (if different), run control, boot, wait, logs
   plan FILE                   load a test plan (common/test/b2l_plan.h) for the next boot
   results OUT                 fetch plan results and screenshots (PNG) into OUT
+  shots OUT                   fetch the Volume Down captures (PNG) into OUT
   test FILE --output OUT [--image IMAGE] [--run S]
                               flash (optional), plan, boot, wait, results and logs
 
@@ -71,6 +72,9 @@ class Device:
 
 CAP_BYTES, CAP_GAP, ALIGN = 1 << 30, 1 << 30, 1 << 20
 RES_OFF, RES_BYTES, PLAN_BYTES = 65536, 65536, 65536
+MANUAL_OFF, MANUAL_BYTES, MANUAL_SLOTS = 512 << 20, 512 << 20, 20
+MANUAL_SLOT_BYTES, MANUAL_DATA_OFF = 24 << 20, 65536
+MANUAL_HDR_MAGIC, MANUAL_SLOT_MAGIC = b"B2LSHOTH", b"B2LSHOT1"
 
 
 def capture_region(d):
@@ -298,6 +302,39 @@ def cmd_results(d, a):
         print(f"  step {s['step']} (line {s['line']}, {s['op']}) status {s['status']}")
 
 
+def cmd_shots(d, a):
+    from PIL import Image
+    d.require_recovery()
+    dev, start = capture_region(d)
+    out = Path(a.output); out.mkdir(parents=True, exist_ok=True)
+    hdr = d.read(f"dd if={shlex.quote(dev)} bs=4096 skip={(start + MANUAL_OFF) // 4096} count=1 2>/dev/null")
+    if hdr[:8] != MANUAL_HDR_MAGIC:
+        sys.exit("no Volume Down captures: the manual ring has no header")
+    version, count, head, dropped, w, h, stride, fmt, last_seq, last_t = struct.unpack_from("<10I", hdr, 8)
+    summary = {"version": version, "count": count, "head": head, "dropped": dropped,
+               "last_seq": last_seq, "shots": []}
+    for slot in range(MANUAL_SLOTS):
+        base = MANUAL_OFF + 65536 + slot * MANUAL_SLOT_BYTES
+        rec = d.read(f"dd if={shlex.quote(dev)} bs=4096 skip={(start + base) // 4096} count=1 2>/dev/null")
+        if rec[:8] != MANUAL_SLOT_MAGIC:
+            continue
+        seq, nbytes, sw, sh, sstride, sfmt, t = struct.unpack_from("<7I", rec, 8)
+        if seq == 0 or seq > count or seq <= count - MANUAL_SLOTS or nbytes == 0:
+            continue
+        data = d.read(f"dd if={shlex.quote(dev)} bs=4096 skip={(start + base + MANUAL_DATA_OFF) // 4096} count={(nbytes + 4095) // 4096} 2>/dev/null",
+                      timeout=300)[:nbytes]
+        if len(data) != nbytes:
+            sys.exit(f"short read of capture seq {seq}")
+        png = out / f"{seq:04d}-{slot:02d}.png"
+        Image.frombuffer("RGBA", (sw, sh), data, "raw", "BGRA", sstride, 1).convert("RGB").save(png)
+        summary["shots"].append({"file": png.name, "seq": seq, "slot": slot, "at_ms": t,
+                                 "width": sw, "height": sh, "source": "surface" if sfmt else "panel"})
+    summary["shots"].sort(key=lambda s: s["seq"])
+    (out / "shots.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps({"count": count, "dropped": dropped,
+                      "shots": [s["file"] for s in summary["shots"]]}))
+
+
 def cmd_test(d, a):
     out = Path(a.output)
     if a.image:
@@ -353,6 +390,7 @@ def main():
     s = sub.add_parser("boot"); s.add_argument("--wait", type=int, default=900)
     s = sub.add_parser("plan"); s.add_argument("file")
     s = sub.add_parser("results"); s.add_argument("output")
+    s = sub.add_parser("shots"); s.add_argument("output")
     s = sub.add_parser("test"); s.add_argument("plan"); s.add_argument("--output", required=True)
     s.add_argument("--image"); s.add_argument("--run", type=int, default=900,
                    help="safety run limit; the plan's own restart normally comes first")
@@ -367,7 +405,7 @@ def main():
     d = Device(a.serial, a.adb)
     {"status": cmd_status, "backup": cmd_backup, "flash": cmd_flash, "run-control": cmd_run_control,
      "boot": cmd_boot, "logs": cmd_logs, "cycle": cmd_cycle, "plan": cmd_plan,
-     "results": cmd_results, "test": cmd_test}[a.cmd](d, a)
+     "results": cmd_results, "shots": cmd_shots, "test": cmd_test}[a.cmd](d, a)
 
 
 if __name__ == "__main__":

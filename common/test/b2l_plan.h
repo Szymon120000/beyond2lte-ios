@@ -44,6 +44,45 @@
 #define B2L_CAP_SHOT_OFF        (1u << 20)
 #define B2L_CAP_SHOT_ALIGN      (1u << 20)
 
+/*
+ * Manual screenshots. Holding Volume Down saves the frame being scanned out,
+ * independent of any plan. The ring below is a fixed part of the capture
+ * region, so it survives reboots and a plan never writes into it: plan shots
+ * are limited to B2L_CAP_PLAN_LIMIT. Each slot is 24 MiB: a 64-byte record
+ * followed by the BGRA rows at +64 KiB, enough for the full panel.
+ */
+#define B2L_CAP_MANUAL_OFF      (512ull << 20)
+#define B2L_CAP_MANUAL_BYTES    (512ull << 20)
+#define B2L_CAP_PLAN_LIMIT      B2L_CAP_MANUAL_OFF
+#define B2L_CAP_MANUAL_SLOTS    20u
+#define B2L_CAP_MANUAL_SLOT_BYTES (24u << 20)
+#define B2L_CAP_MANUAL_DATA_OFF 65536u
+#define B2L_CAP_MANUAL_SLOT_OFF(n) \
+	(B2L_CAP_MANUAL_OFF + 65536u + (uint64_t)(n) * B2L_CAP_MANUAL_SLOT_BYTES)
+
+#define B2L_MANUAL_HDR_MAGIC    "B2LSHOTH"
+#define B2L_MANUAL_SLOT_MAGIC   "B2LSHOT1"
+
+/* Written after BGRA in the slot, then after the header; a reset mid-capture
+ * leaves the old record or an invalid one, never a record for new data. */
+struct b2l_manual_header {
+	char magic[8];
+	uint32_t version, count, head, dropped;
+	uint32_t width, height, stride, format;
+	uint32_t last_seq, last_t_ms;
+	uint8_t reserved[256 - 48];
+};
+struct b2l_manual_slot {
+	char magic[8];
+	uint32_t seq, bytes, width, height, stride, format, t_ms;
+	uint8_t reserved[64 - 36];
+};
+_Static_assert(sizeof(struct b2l_manual_header) == 256, "manual header");
+_Static_assert(sizeof(struct b2l_manual_slot) == 64, "manual slot record");
+_Static_assert(B2L_CAP_MANUAL_OFF + B2L_CAP_MANUAL_BYTES <= B2L_CAP_BYTES, "manual ring fits");
+_Static_assert(65536u + (uint64_t)B2L_CAP_MANUAL_SLOTS * B2L_CAP_MANUAL_SLOT_BYTES <=
+    B2L_CAP_MANUAL_BYTES, "manual slots fit");
+
 #define B2L_PLAN_MAX_STEPS      256u
 #define B2L_PLAN_MAX_SHOTS      60u
 #define B2L_PLAN_NAME           16u     /* shot names, as stored in results */

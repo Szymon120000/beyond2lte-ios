@@ -18,6 +18,7 @@ extern "C" {
 extern "C" void b2l_hid_key(int,int);
 extern "C" void b2l_power_request_recovery(const char *why);
 extern "C" void b2l_hid_touch(int,int,int,int);
+extern "C" int b2l_manual_shot_request(void);
 class B2LInput : public IOService {
     OSDeclareDefaultStructors(B2LInput);
     IOMemoryDescriptor *gpioDesc,*i2cDesc;
@@ -32,6 +33,8 @@ class B2LInput : public IOService {
     uint64_t nextInitUS;
     uint64_t pollCount,eventCount,updateCount,bulkCount,transferFailures;
     uint64_t lastPollStart,lastDiagnostic,maxPollGapUS,maxPollWorkUS,chordStart;
+    uint64_t volumeDownStart;  /* Volume Down held since; 0 when released */
+    bool volumeShotSent;       /* a capture was requested for this hold */
     unsigned maxPending;
     unsigned rawLogs;         /* bounded dump of rejected coordinate events */
     unsigned statusLogs;      /* bounded dump of ESD / queue-full status */
@@ -147,6 +150,9 @@ bool B2LInput::start(IOService *provider){
     statusRawLogs=0;
     clears=0;
     lastResetUS=0;
+    chordStart=0;
+    volumeDownStart=0;
+    volumeShotSent=false;
     idCounts[0]=idCounts[1]=idCounts[2]=idCounts[3]=0;
     for(unsigned i=0;i<5;++i)statusCounts[i]=0;
     gpioDesc=IOMemoryDescriptor::withPhysicalAddress(0x15850000,4096,kIODirectionInOut);
@@ -202,6 +208,22 @@ void B2LInput::poll(OSObject *owner,IOTimerEventSource *sender){
         if(!s->chordStart)s->chordStart=begin;
         else if(begin-s->chordStart>=3000000)b2l_power_request_recovery("volume keys held");
     }else s->chordStart=0;
+    /* Volume Down held for 1.5 s saves the frame being scanned out. The key
+     * still reaches iOS as Volume Down; the capture is a side effect, and a
+     * short press never triggers it. The both-key chord above wins. */
+    if(s->stable[2]&&!s->stable[1]){
+        if(!s->volumeDownStart)s->volumeDownStart=begin;
+        else if(!s->volumeShotSent&&begin-s->volumeDownStart>=1500000){
+            s->volumeShotSent=true;
+            if(b2l_manual_shot_request()==0)
+                b2l_diag_record("B2L SHOT: Volume Down held; capture requested\n");
+            else if(s->keyLogs<32)
+                IOLog("B2L INPUT: Volume Down held; capture region unavailable\n");
+        }
+    }else{
+        s->volumeDownStart=0;
+        s->volumeShotSent=false;
+    }
     if(s->initPending && begin>=s->nextInitUS)s->initializeTouch();
     if(s->touch){
         /* Same bounded READ_ONE / READ_ALL sequence as the y771 driver.  Read

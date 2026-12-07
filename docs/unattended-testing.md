@@ -12,7 +12,7 @@ examined with nobody at the phone. Everything goes through TWRP's ADB.
 | Hardware watchdog | Loader arms it, XNU feeds it | Panics and hangs reset into TWRP within 60 s |
 | Capture region | 1 GiB of raw USERDATA, 1 GiB past the HFS volume | Test plan in; results and frames out |
 | Test plan runner | `B2LTestPlan.cpp` | Runs the plan, injects input, saves frames |
-| Device tool | `scripts/b2l-device.py` | Flash, plan, boot, wait, results, logs |
+| Device tool | `scripts/b2l-device.py` | Flash, plan, boot, wait, results, shots, logs |
 | Comparison | `scripts/b2l-compare.py` | Pixel diffs between two runs, with artifact signatures |
 
 ## Running a plan
@@ -60,6 +60,28 @@ parser before writing a plan to the phone.
   notification history instead.
 - **`settle` times out while a text cursor blinks.** The step records the
   timeout and the plan continues.
+
+## Manual screenshots (Volume Down)
+
+Holding Volume Down for 1.5 s saves the frame the display controller is
+scanning out into a 20-slot ring in the capture region, independent of any
+plan. A short press is still Volume Down; the hold also reaches iOS as Volume
+Down, so the volume changes as usual. Holding both volume keys keeps its
+existing meaning (3 s restarts into TWRP). Each slot holds one 1440x2904 BGRA
+frame and the ring survives reboots; the 21st capture overwrites the oldest.
+
+The ring starts at 512 MiB into the capture region, and plan shots stay below
+that, so a plan and a manual capture cannot overwrite each other. Fetch the
+captures in TWRP:
+
+```sh
+python3 scripts/b2l-device.py shots out/logs/manual --serial <adb serial>
+```
+
+The command writes `shots.json` and one PNG per valid slot. `count` is the
+number of captures since the ring was first created and `dropped` counts
+requests that could not be saved (for example before iOS presents its first
+frame).
 
 ## GPU against CPU
 

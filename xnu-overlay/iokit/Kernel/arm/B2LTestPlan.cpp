@@ -47,6 +47,132 @@ static uint32_t width, height;
 static uint64_t next_shot;
 
 /*
+ * Volume Down long-press captures (B2LInput.cpp calls the request below).
+ * The ring and its header are described in b2l_plan.h. One request is kept
+ * pending at a time: a hold during a capture is served after it, and further
+ * holds collapse into that one.
+ */
+static uint8_t *manual_frame;
+static struct b2l_manual_header *manual_header;
+static int manual_active;
+static uint32_t manual_request;
+
+static uint32_t now_ms(void);
+
+static void
+manual_save(void)
+{
+	struct b2l_manual_slot rec;
+	uint8_t invalid[64];
+	uint64_t bytes = 0, base = 0;
+	uint32_t w = 0, h = 0, source = 0, seq = 0, slot = 0;
+	int error;
+
+	memset(&rec, 0, sizeof(rec));
+	memset(invalid, 0, sizeof(invalid));
+	error = b2l_fb_capture(manual_frame, B2L_PLAN_FRAME_BYTES, &w, &h, &source);
+	if (error) {
+		goto drop;
+	}
+	bytes = (uint64_t)w * h * 4;
+	if (bytes > B2L_CAP_MANUAL_SLOT_BYTES - B2L_CAP_MANUAL_DATA_OFF) {
+		error = ENOSPC;
+		goto drop;
+	}
+	seq = manual_header->count + 1;
+	slot = manual_header->head % B2L_CAP_MANUAL_SLOTS;
+	base = B2L_CAP_MANUAL_SLOT_OFF(slot);
+	memcpy(rec.magic, B2L_MANUAL_SLOT_MAGIC, 8);
+	rec.seq = seq;
+	rec.bytes = (uint32_t)bytes;
+	rec.width = w;
+	rec.height = h;
+	rec.stride = w * 4;
+	rec.format = source;    /* BGRA; 1 from a flipped surface, 0 from the panel */
+	rec.t_ms = now_ms();
+	/* Invalidate the old record, write the pixels, then publish the record;
+	 * the header is last, so an interrupted capture is never reported. */
+	error = b2l_capture_io(1, base, invalid, sizeof(invalid));
+	if (!error) error = b2l_capture_io(1, base + B2L_CAP_MANUAL_DATA_OFF, manual_frame, (size_t)bytes);
+	if (!error) error = b2l_capture_io(1, base, &rec, sizeof(rec));
+	if (error) {
+		goto drop;
+	}
+	manual_header->count = seq;
+	manual_header->head = (slot + 1) % B2L_CAP_MANUAL_SLOTS;
+	manual_header->width = w;
+	manual_header->height = h;
+	manual_header->stride = rec.stride;
+	manual_header->format = source;
+	manual_header->last_seq = seq;
+	manual_header->last_t_ms = rec.t_ms;
+	error = b2l_capture_io(1, B2L_CAP_MANUAL_OFF, manual_header, sizeof(*manual_header));
+	if (!error) {
+		error = b2l_capture_sync();
+	}
+	if (error) {
+		goto drop;
+	}
+	b2l_diag_record("B2L SHOT: saved seq=%u slot=%u %ux%u source=%u bytes=%u\n",
+	    seq, slot, w, h, source, (unsigned)bytes);
+	return;
+
+drop:
+	manual_header->dropped++;
+	(void)b2l_capture_io(1, B2L_CAP_MANUAL_OFF, manual_header, sizeof(*manual_header));
+	b2l_diag_record("B2L SHOT: capture failed error=%d; dropped=%u\n", error,
+	    manual_header->dropped);
+}
+
+static void
+manual_main(void *unused __unused, wait_result_t result __unused)
+{
+	if (b2l_capture_io(0, B2L_CAP_MANUAL_OFF, manual_header, sizeof(*manual_header))) {
+		b2l_diag_record("B2L SHOT: header unreadable; manual capture disabled\n");
+		goto out;
+	}
+	if (memcmp(manual_header->magic, B2L_MANUAL_HDR_MAGIC, 8) != 0 ||
+	    manual_header->version != 1) {
+		memset(manual_header, 0, sizeof(*manual_header));
+		memcpy(manual_header->magic, B2L_MANUAL_HDR_MAGIC, 8);
+		manual_header->version = 1;
+		if (b2l_capture_io(1, B2L_CAP_MANUAL_OFF, manual_header, sizeof(*manual_header)) ||
+		    b2l_capture_sync()) {
+			b2l_diag_record("B2L SHOT: header unwritable; manual capture disabled\n");
+			goto out;
+		}
+	}
+	manual_frame = (uint8_t *)IOMallocData(B2L_PLAN_FRAME_BYTES);
+	if (manual_frame == NULL) {
+		b2l_diag_record("B2L SHOT: no frame buffer; manual capture disabled\n");
+		goto out;
+	}
+	__atomic_store_n(&manual_active, 1, __ATOMIC_RELEASE);
+	b2l_diag_record("B2L SHOT: ring ready slots=%u count=%u head=%u\n",
+	    B2L_CAP_MANUAL_SLOTS, manual_header->count, manual_header->head);
+	for (;;) {
+		if (__atomic_load_n(&manual_request, __ATOMIC_ACQUIRE)) {
+			__atomic_store_n(&manual_request, 0, __ATOMIC_RELEASE);
+			manual_save();
+		}
+		IOSleep(50);
+	}
+out:
+	thread_terminate(current_thread());
+}
+
+/* Called from the input poll on a long Volume Down hold. */
+extern "C" int
+b2l_manual_shot_request(void)
+{
+	if (!__atomic_load_n(&manual_active, __ATOMIC_ACQUIRE)) {
+		return ENXIO;
+	}
+	__atomic_store_n(&manual_request, 1, __ATOMIC_RELEASE);
+	return 0;
+}
+
+/*
  * Append " text" to the kernel boot arguments. The loader's copy is read-only
  * by now (writing it faulted on 0152), so the first append publishes a
  * writable copy that PE_boot_args() returns from then on (patch 0066). Later
@@ -150,7 +276,7 @@ shot(const struct b2l_plan_step *s, uint32_t index)
 		return error;
 	}
 	uint64_t bytes = (uint64_t)w * h * 4;
-	if (next_shot + bytes > B2L_CAP_BYTES) {
+	if (next_shot + bytes > B2L_CAP_PLAN_LIMIT) {
 		return ENOSPC;
 	}
 	uint32_t frames = b2l_fb_frames(), t = now_ms();
@@ -337,9 +463,18 @@ b2l_plan_start(void)
 	if (plan_text == NULL || plan == NULL || res == NULL ||
 	    kernel_thread_start(&plan_main, NULL, &thread) != KERN_SUCCESS) {
 		b2l_diag_record("B2L PLAN: runner unavailable\n");
-		return;
+	} else {
+		thread_deallocate(thread);
 	}
-	thread_deallocate(thread);
+	/* The manual-capture ring is independent of plans: holding Volume Down
+	 * must save a frame even when the capture region holds no plan. */
+	manual_header = (struct b2l_manual_header *)IOMallocData(sizeof(*manual_header));
+	if (manual_header == NULL ||
+	    kernel_thread_start(&manual_main, NULL, &thread) != KERN_SUCCESS) {
+		b2l_diag_record("B2L SHOT: runner unavailable\n");
+	} else {
+		thread_deallocate(thread);
+	}
 }
 
 /*
