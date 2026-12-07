@@ -1,0 +1,27 @@
+# GLES compositor: wake with a tap, then shoot immediately, while the display
+# is still on. The first gles-ui run spaced the shots 30 s apart; iOS asks
+# backboardd for display off between interactions, and on the GLES path the
+# last presented frame is then black (the kernel does not blank the panel:
+# b2l_fb_blank is unset). The software compositor leaves its last frame, which
+# is why its captures looked fine with the same spacing.
+bootarg b2l_gles=1
+frames 8 420000
+sleep 20000
+tap 720 1500
+settle 800 8000
+shot early
+sleep 20000
+tap 720 1500
+settle 800 8000
+shot middle
+sleep 20000
+tap 720 1500
+settle 800 8000
+shot late
+sleep 10000
+tap 720 1500
+settle 800 8000
+swipe 720 2903 720 1300 180
+settle 1000 8000
+shot home
+restart

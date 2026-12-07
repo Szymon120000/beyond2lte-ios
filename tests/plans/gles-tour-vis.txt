@@ -1,0 +1,32 @@
+# The same UI tour, but with fixed short sleeps instead of settle before each
+# shot. settle waits for the display to go quiet; on this device the last
+# thing iOS does before going quiet is sleep the display, and the GLES
+# compositor then presents a black frame, so the shot always caught black.
+# Interactions here are seconds apart and each shot follows one immediately.
+bootarg b2l_gles=1
+trace PosterBoard
+frames 8 420000
+sleep 2000
+key home
+sleep 2500
+shot lock
+key home
+sleep 1000
+swipe 720 2903 720 1300 180
+sleep 2500
+shot home
+swipe 720 700 720 1900 300
+sleep 2000
+shot search
+key home
+sleep 1500
+tap 202 384
+sleep 2500
+shot settings
+swipe 720 2200 720 900 400
+sleep 2500
+shot scrolled
+key home
+sleep 2000
+shot home2
+restart

@@ -1,0 +1,23 @@
+# GLES compositor: when does the captured panel follow the UI? Wake with home
+# before each shot, then take shots as the lock screen settles. The first run
+# saw the compositor copy frames with content at sec 120 but the shots (a few
+# seconds later) were black.
+bootarg b2l_gles=1
+frames 8 420000
+sleep 25000
+key home
+settle 2000 20000
+shot early
+sleep 30000
+key home
+settle 2000 20000
+shot middle
+sleep 30000
+key home
+settle 2000 20000
+shot late
+sleep 30000
+key home
+settle 2000 20000
+shot last
+restart

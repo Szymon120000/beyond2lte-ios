@@ -15,12 +15,13 @@ extern "C" {
 
 /* b2l_gles_flags, as the kernel passes them on. */
 #define B2L_EAGL_OPTION_NO_SELFTEST     (1u << 0)
-#define B2L_EAGL_OPTION_NO_IMPORT       (1u << 1)       /* upload surfaces instead of using them in place */
+#define B2L_EAGL_OPTION_NO_IMPORT       (1u << 1)       /* upload sampled surfaces instead of using them in place; render targets still import */
 #define B2L_EAGL_OPTION_CHECK_ERRORS    (1u << 2)       /* ask for the GL error after every entry, and log it */
 #define B2L_EAGL_OPTION_LOG_SHADERS     (1u << 3)       /* log the first shader sources even when they compile */
 #define B2L_EAGL_OPTION_NO_FETCH        (1u << 4)       /* do not offer GL_EXT_shader_framebuffer_fetch */
 /* Bits 5 to 7 are the driver's: B2L_GL_OPTION_* in b2l_gl.h. */
 #define B2L_EAGL_OPTION_GIVE_UP         (1u << 8)       /* open everything, then stay on software: tests the way back */
+#define B2L_EAGL_OPTION_PROBE           (1u << 9)       /* read a few pixels of the finished frame back, as a check */
 
 #define B2L_EAGL_MAX_PLANES             4
 

@@ -77,6 +77,23 @@ struct b2l_eagl {
 	struct b2l_eagl_stats stats;
 	uint64_t summary_ns;
 	unsigned stub_reports, error_reports, shader_reports, surface_reports;
+	/* What one frame is made of: the first few are logged, then one in
+	 * sixty. A frame that clears the whole surface and draws almost
+	 * nothing is not the same defect as one that draws everything into a
+	 * surface that never reaches the panel. */
+	uint64_t frames;
+	uint64_t frame_draws, frame_vertices, frame_clears, frame_full_clears;
+	uint64_t frame_textures, frame_scissors, tex2d_calls;
+	GLuint draw_fbo;
+	GLint viewport[4];
+	bool scissor_on;
+	GLint scissor_box[4];
+	/* Which texture each framebuffer draws into: what that texture's
+	 * storage is becomes known only where the surface is attached. */
+	struct {
+		GLuint fbo, texture;
+	} targets[8];
+	unsigned probes, tex_reports, target_reports, clear_reports;
 	/* What Core Animation holds: [0] comes back as the first argument. */
 	void *macro[1 + B2L_GLI_TOTAL];
 };
@@ -271,6 +288,9 @@ void
 b2l_gli_enable(GLIContext e, GLenum cap)
 {
 	ENTER(e);
+	if (cap == GL_SCISSOR_TEST) {
+		e->scissor_on = true;
+	}
 	CALL_Enable(d, (cap));
 	LEAVE(e);
 }
@@ -279,6 +299,9 @@ void
 b2l_gli_disable(GLIContext e, GLenum cap)
 {
 	ENTER(e);
+	if (cap == GL_SCISSOR_TEST) {
+		e->scissor_on = false;
+	}
 	CALL_Disable(d, (cap));
 	LEAVE(e);
 }
@@ -295,6 +318,10 @@ void
 b2l_gli_viewport(GLIContext e, GLint x, GLint y, GLsizei width, GLsizei height)
 {
 	ENTER(e);
+	e->viewport[0] = x;
+	e->viewport[1] = y;
+	e->viewport[2] = width;
+	e->viewport[3] = height;
 	CALL_Viewport(d, (x, y, width, height));
 	LEAVE(e);
 }
@@ -303,14 +330,46 @@ void
 b2l_gli_scissor(GLIContext e, GLint x, GLint y, GLsizei width, GLsizei height)
 {
 	ENTER(e);
+	e->scissor_box[0] = x;
+	e->scissor_box[1] = y;
+	e->scissor_box[2] = width;
+	e->scissor_box[3] = height;
+	e->frame_scissors++;
 	CALL_Scissor(d, (x, y, width, height));
 	LEAVE(e);
+}
+
+/* Whether the scissor box, if enabled, covers everything the viewport does.
+ * A clear with the test off or with such a box is a clear of the whole frame. */
+static bool
+clears_everything(struct b2l_eagl *e)
+{
+	if (!e->scissor_on) {
+		return true;
+	}
+	return e->scissor_box[0] <= e->viewport[0] && e->scissor_box[1] <= e->viewport[1] &&
+	    e->scissor_box[2] >= e->viewport[2] && e->scissor_box[3] >= e->viewport[3];
 }
 
 void
 b2l_gli_clear(GLIContext e, GLbitfield mask)
 {
 	ENTER(e);
+	if ((mask & GL_COLOR_BUFFER_BIT) != 0) {
+		bool full = clears_everything(e);
+
+		e->frame_clears++;
+		if (full) {
+			e->frame_full_clears++;
+		}
+		if (e->clear_reports < 4) {
+			e->clear_reports++;
+			b2l_drm_logf("eagl: clear mask 0x%x %s scissor %d,%d %dx%d viewport %d,%d %dx%d",
+			    (unsigned)mask, full ? "whole" : "inside",
+			    e->scissor_box[0], e->scissor_box[1], e->scissor_box[2], e->scissor_box[3],
+			    e->viewport[0], e->viewport[1], e->viewport[2], e->viewport[3]);
+		}
+	}
 	CALL_Clear(d, (mask));
 	LEAVE(e);
 }
@@ -651,6 +710,13 @@ b2l_gli_tex_image2D(GLIContext e, GLenum target, GLint level, GLenum internalfor
     GLint border, GLenum format, GLenum type, const GLvoid *pixels)
 {
 	ENTER(e);
+	e->frame_textures++;
+	e->tex2d_calls++;
+	if (level == 0 && target == GL_TEXTURE_2D && width * height >= 4096 && e->tex_reports < 12) {
+		e->tex_reports++;
+		b2l_drm_logf("eagl: texture %dx%d format 0x%x type 0x%x from %s", (int)width, (int)height,
+		    (unsigned)format, (unsigned)type, pixels != NULL ? "memory" : "nothing");
+	}
 	if (level == 0 && target == GL_TEXTURE_2D && e->import_count != 0) {
 		/* New storage of its own: whatever surface it had is let go. */
 		GLint bound = 0;
@@ -751,6 +817,17 @@ void
 b2l_gli_delete_framebuffers_EXT(GLIContext e, GLsizei n, const GLuint *framebuffers)
 {
 	ENTER(e);
+	for (GLsizei i = 0; i < n; i++) {
+		for (unsigned j = 0; j < (unsigned)(sizeof(e->targets) / sizeof(e->targets[0])); j++) {
+			if (e->targets[j].fbo == framebuffers[i]) {
+				e->targets[j].fbo = 0;
+				e->targets[j].texture = 0;
+			}
+		}
+		if (e->draw_fbo == framebuffers[i]) {
+			e->draw_fbo = 0;
+		}
+	}
 	CALL_DeleteFramebuffers(d, (n, framebuffers));
 	LEAVE(e);
 }
@@ -759,6 +836,10 @@ void
 b2l_gli_bind_framebuffer_EXT(GLIContext e, GLenum target, GLuint framebuffer)
 {
 	ENTER(e);
+	/* 0x8CA9 is GL_DRAW_FRAMEBUFFER in GLES 3. */
+	if ((target == GL_FRAMEBUFFER || target == 0x8CA9) && framebuffer != 0) {
+		e->draw_fbo = framebuffer;
+	}
 	CALL_BindFramebuffer(d, (target, framebuffer));
 	LEAVE(e);
 }
@@ -774,6 +855,26 @@ b2l_gli_framebuffer_texture2D_EXT(GLIContext e, GLenum target, GLenum attachment
 		if (e->imports[i].texture == texture) {
 			b2l_drm_surface_set_target(b2l_gl_device(), e->imports[i].surface, 1);
 			break;
+		}
+	}
+	/* 0x8CE0 is GL_COLOR_ATTACHMENT0. */
+	if (attachment == 0x8CE0 && e->draw_fbo != 0) {
+		unsigned slot = 0;
+
+		for (unsigned i = 0; i < (unsigned)(sizeof(e->targets) / sizeof(e->targets[0])); i++) {
+			if (e->targets[i].fbo == e->draw_fbo) {
+				slot = i;
+				break;
+			}
+			if (e->targets[i].fbo == 0) {
+				slot = i;
+			}
+		}
+		e->targets[slot].fbo = e->draw_fbo;
+		e->targets[slot].texture = texture;
+		if (e->target_reports < 8) {
+			e->target_reports++;
+			b2l_drm_logf("eagl: framebuffer %u draws into texture %u", e->draw_fbo, texture);
 		}
 	}
 	CALL_FramebufferTexture2D(d, (target, attachment, textarget, texture, level));
@@ -921,6 +1022,10 @@ b2l_gli_draw_arrays(GLIContext e, GLenum mode, GLint first, GLsizei count)
 {
 	ENTER(e);
 	e->stats.draws++;
+	e->frame_draws++;
+	if (count > 0) {
+		e->frame_vertices += (uint64_t)count;
+	}
 	CALL_DrawArrays(d, (mode, first, count));
 	LEAVE(e);
 }
@@ -930,6 +1035,10 @@ b2l_gli_draw_elements(GLIContext e, GLenum mode, GLsizei count, GLenum type, con
 {
 	ENTER(e);
 	e->stats.draws++;
+	e->frame_draws++;
+	if (count > 0) {
+		e->frame_vertices += (uint64_t)count;
+	}
 	CALL_DrawElements(d, (mode, count, type, indices));
 	LEAVE(e);
 }
@@ -1667,17 +1776,28 @@ surface_texture(struct b2l_eagl *e, GLenum target, void *surface, unsigned plane
 	p.stride = info.plane[plane].stride;
 	p.offset = info.plane[plane].offset;
 	p.format = (uint32_t)format;
-	error = (e->options & B2L_EAGL_OPTION_NO_IMPORT) ? ENOTSUP : b2l_gl_tex_plane(e->gl, target, &p);
+	error = ((e->options & B2L_EAGL_OPTION_NO_IMPORT) && !render_target) ? ENOTSUP : b2l_gl_tex_plane(e->gl, target, &p);
 	if (error == 0) {
 		remember_import(e, (GLuint)bound, info.id);
 		if (render_target) {
 			b2l_drm_surface_set_target(b2l_gl_device(), info.id, 1);
 		}
 		e->stats.surfaces_attached++;
+		if (e->surface_reports < B2L_EAGL_REPORTS) {
+			e->surface_reports++;
+			b2l_drm_logf("eagl: %s surface %u %ux%u plane %u bpr %u (%s)", what, info.id,
+			    info.plane[plane].width, info.plane[plane].height, plane, info.plane[plane].stride,
+			    render_target ? "render target" : "sampled");
+		}
 	} else if (!render_target && upload_plane(e, d, target, surface, &info, plane, format) == 0) {
 		forget_import(e, (GLuint)bound);
 		e->stats.surfaces_uploaded++;
 		error = 0;
+		if (e->surface_reports < B2L_EAGL_REPORTS) {
+			e->surface_reports++;
+			b2l_drm_logf("eagl: %s surface %u %ux%u plane %u bpr %u (uploaded)", what, info.id,
+			    info.plane[plane].width, info.plane[plane].height, plane, info.plane[plane].stride);
+		}
 	}
 out:
 	if (error != 0) {
@@ -1807,12 +1927,90 @@ b2l_eagl_entry_implemented(unsigned index)
 	return 0;
 }
 
+/* The surface a texture's storage is, if it has one. */
+static uint32_t
+texture_surface(struct b2l_eagl *e, GLuint texture)
+{
+	for (unsigned i = 0; texture != 0 && i < e->import_count; i++) {
+		if (e->imports[i].texture == texture) {
+			return e->imports[i].surface;
+		}
+	}
+	return 0;
+}
+
+static GLuint
+framebuffer_texture(struct b2l_eagl *e, GLuint fbo)
+{
+	for (unsigned i = 0; fbo != 0 && i < (unsigned)(sizeof(e->targets) / sizeof(e->targets[0])); i++) {
+		if (e->targets[i].fbo == fbo) {
+			return e->targets[i].texture;
+		}
+	}
+	return 0;
+}
+
+/*
+ * One completed frame: what it was made of and, with the probe option, what
+ * the render target holds at the end of it. Called with the lock held, after
+ * the GPU has finished.
+ */
+static void
+frame_diagnostics(struct b2l_eagl *e, struct _glapi_table *d)
+{
+	uint64_t frame = ++e->frames;
+	GLuint texture = framebuffer_texture(e, e->draw_fbo);
+	uint32_t surface = texture_surface(e, texture);
+
+	if (frame <= 12 || frame % 60 == 0) {
+		b2l_drm_logf("eagl: frame %llu fbo %u texture %u surface %u viewport %d,%d %dx%d "
+		    "draws %llu verts %llu clears %llu whole %llu textures %llu scissors %llu",
+		    (unsigned long long)frame, e->draw_fbo, texture, surface,
+		    e->viewport[0], e->viewport[1], e->viewport[2], e->viewport[3],
+		    (unsigned long long)e->frame_draws, (unsigned long long)e->frame_vertices,
+		    (unsigned long long)e->frame_clears, (unsigned long long)e->frame_full_clears,
+		    (unsigned long long)e->frame_textures, (unsigned long long)e->frame_scissors);
+	}
+	if ((e->options & B2L_EAGL_OPTION_PROBE) != 0 && e->probes < 60 && e->draw_fbo != 0 &&
+	    frame % 30 == 0 && e->viewport[2] > 0 && e->viewport[3] > 0) {
+		unsigned nonblack = 0, brightest = 0;
+
+		e->probes++;
+		for (unsigned i = 0; i < 32; i++) {
+			GLubyte pixel[4] = { 0, 0, 0, 0 };
+			GLint x = e->viewport[0] + (GLint)((int64_t)e->viewport[2] * (2 * (i % 8) + 1) / 16);
+			GLint y = e->viewport[1] + (GLint)((int64_t)e->viewport[3] * (2 * (i / 8) + 1) / 8);
+			unsigned value;
+
+			CALL_ReadPixels(d, (x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel));
+			value = pixel[0] > pixel[1] ? pixel[0] : pixel[1];
+			if (pixel[2] > value) {
+				value = pixel[2];
+			}
+			if (value > brightest) {
+				brightest = value;
+			}
+			if (value > 8) {
+				nonblack++;
+			}
+		}
+		b2l_drm_logf("eagl: probe frame %llu fbo %u surface %u nonblack %u/32 brightest %u",
+		    (unsigned long long)frame, e->draw_fbo, surface, nonblack, brightest);
+	}
+	e->frame_draws = e->frame_vertices = e->frame_clears = 0;
+	e->frame_full_clears = e->frame_textures = e->frame_scissors = 0;
+}
+
 void
 b2l_eagl_finish(struct b2l_eagl *e)
 {
+	struct _glapi_table *d;
+
 	pthread_mutex_lock(&e->lock);
 	e->stats.flushes++;
 	b2l_gl_finish(e->gl);
+	d = b2l_gl_make_current(e->gl);
+	frame_diagnostics(e, d);
 	pthread_mutex_unlock(&e->lock);
 }
 

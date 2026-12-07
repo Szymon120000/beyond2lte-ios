@@ -1,0 +1,34 @@
+# tour.txt with Core Animation on its OpenGL ES renderer (docs/gpu-compositor.md),
+# every shot taken while the display is awake. On this path iOS presents a black
+# frame when it sleeps the display, so a shot taken after a long idle sleep is
+# black even though the panel is fine. All steps here are seconds apart and each
+# shot follows an interaction, so the idle timer never fires.
+# Compare with tour-cpu.txt (software) and tour.txt (translator) using
+# b2l-compare.py.
+bootarg b2l_gles=1
+# Lock screen, home, search, Settings and a scroll. Display is 1440x2904.
+trace PosterBoard
+frames 8 420000
+sleep 5000
+key home
+settle 1500 15000
+shot lock
+swipe 720 2903 720 1300 180
+settle 1500 15000
+shot home
+swipe 720 700 720 1900 300
+sleep 2000
+shot search
+key home
+settle 1500 15000
+tap 202 384
+sleep 2000
+settle 1500 15000
+shot settings
+swipe 720 2200 720 900 400
+settle 1500 15000
+shot scrolled
+key home
+settle 1500 15000
+shot home2
+restart
