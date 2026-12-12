@@ -149,7 +149,11 @@ reachabilitySupported = (UIReachability || allowOnAllDevices)
 and the manager's enabled state is the separate `allowReachability` toggle
 (plus temporary activation reasons), which `setReachabilityEnabled:` only
 changes after `reachabilitySupported` passes.
-`SBReachabilityEnabled` is on by default on this platform.  If a run ever
+`SBReachabilityEnabled` is on by default on this platform: disassembling
+`-[SBAccessibilityDefaults _bindAndRegisterDefaults]` shows it binds
+`allowReachability` to `kCFBooleanTrue` and `reallyDisableReachability` to
+`kCFBooleanFalse`.  A stock userdata therefore needs no toggle tap; only an
+archive that was explicitly left off would.  If a run ever
 shows the row switched off, turn it on at Accessibility > Touch >
 Reachability; that is a normal accessibility default and persists in
 userdata, unlike the hardware gate.
