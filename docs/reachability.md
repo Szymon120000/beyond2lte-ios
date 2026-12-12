@@ -179,4 +179,11 @@ already consumed.  Verification therefore has a second-boot plan,
 bottom-edge pull after a clean reboot and is the authoritative check if the
 first boot shows no Reachability row.
 
+`scripts/b2l-reach-check.py` turns a run's screenshots into a verdict: it
+OCRs the Touch shots for the row and measures how much the bottom-edge pull
+changed the frame (a frozen frame is not a shift).  `run_chain_phone2.sh`
+runs it after each boot and appends the result to the waiting log, so a
+missing row, a present-but-off toggle, and a working pull are distinguishable
+without watching the phone.
+
 
