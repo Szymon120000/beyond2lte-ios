@@ -132,6 +132,37 @@ verifies any existing file byte for byte.  `scripts/prepare-ios-root.py`
 writes the same content into the prepared root.  Host coverage lives in
 `tests/test-reachability-seed.py`.
 
+## Capability is not the user toggle
+
+`allowOnAllDevices` clears only the hardware gate.  SpringBoard keeps the
+user's toggle in `-[SBReachabilityManager _reachabilityModeEnabled]`, seeded
+at init from `SBAccessibilityDefaults.allowReachability`.
+`-[SBAccessibilityDefaults _bindAndRegisterDefaults]` binds that property to
+the default key `SBReachabilityEnabled`, and `reallyDisableReachability` to
+`SBReallyDisableReachability`.  The capability answer is
+
+```
+reachabilitySupported = (UIReachability || allowOnAllDevices)
+                        && !reallyDisableReachability
+```
+
+and the manager's enabled state is the separate `allowReachability` toggle
+(plus temporary activation reasons), which `setReachabilityEnabled:` only
+changes after `reachabilitySupported` passes.
+`SBReachabilityEnabled` is on by default on this platform.  If a run ever
+shows the row switched off, turn it on at Accessibility > Touch >
+Reachability; that is a normal accessibility default and persists in
+userdata, unlike the hardware gate.
+
+## Bottom-edge pull geometry
+
+The custom `SBReachabilityGestureRecognizer` rejects a touch that begins more
+than `SBReachabilitySettings.systemWideSwipeDownHeight` above the bottom
+edge; `-[SBReachabilitySettings setDefaultValues]` sets it to 200 **points**
+(600 px at 3x), and the recognizer needs at least 10 points of downward
+movement before it counts.  Pull plans therefore start inside that band and
+end on the last display row (`y=2903`), not past the screen edge.
+
 ## First boot after a userdata migration
 
 SpringBoard can delete everything in the Settings archive directory once.

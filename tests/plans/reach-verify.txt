@@ -37,14 +37,14 @@ tap 202 384
 sleep 12000
 settle 3000 20000
 shot settings-before
-swipe 720 2800 720 2904 250
+swipe 720 2850 720 2903 250
 sleep 2000
 settle 2000 20000
 shot reach-pull1
 tap 720 300
 sleep 2000
 settle 1500 15000
-swipe 720 2700 720 2904 350
+swipe 720 2750 720 2903 350
 sleep 2000
 settle 2000 20000
 shot reach-pull2
