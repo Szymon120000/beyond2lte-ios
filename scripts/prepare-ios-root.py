@@ -328,11 +328,14 @@ def main():
     # fallback for builds whose UIReachability lookup does not resolve.
     root.directory('private/var/mobile/Library/Prototyping', 501, 501)
     root.directory('private/var/mobile/Library/Prototyping/Settings', 501, 501)
+    # The boot seeder (b2l_reachability_seed.h) writes the same bytes as root
+    # and verifies an existing file byte for byte, so keep the prepared image
+    # identical; the directory stays mobile-owned so SpringBoard can replace it.
     root.file(
         'private/var/mobile/Library/Prototyping/Settings/SpringBoard-Reachability.settings',
         plistlib.dumps({'_internal_class': 'SBReachabilitySettings',
                         'allowOnAllDevices': True}, fmt=plistlib.FMT_BINARY),
-        501, 501)
+        0, 0)
     root.pref('com.apple.managedconfiguration.notbackedup', {
         'LockdownActivationIndicatesCloudConfigurationAvailable': False})
     # With this empty, every keyboard dock update in Spotlight rewrote it through
