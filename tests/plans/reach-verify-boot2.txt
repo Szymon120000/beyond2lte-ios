@@ -30,6 +30,7 @@ swipe 720 2200 720 900 400
 sleep 1500
 settle 1500 10000
 shot touch2-bot
+shot reach2-before
 swipe 720 2850 720 2903 250
 sleep 2000
 settle 2000 20000

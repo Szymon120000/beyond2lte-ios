@@ -90,7 +90,8 @@ def main():
 
     pulls = []
     for before_name, pull_name in (('settings-before', 'reach-pull1'),
-                                   ('after-dismiss', 'reach-pull2')):
+                                   ('after-dismiss', 'reach-pull2'),
+                                   ('reach2-before', 'reach2-pull')):
         if before_name in found and pull_name in found:
             fraction, mean = changed_fraction(found[before_name], found[pull_name])
             pulls.append((pull_name, fraction, mean))
@@ -101,6 +102,9 @@ def main():
     if row and shifted:
         print('PASS: Reachability row is present and the bottom-edge pull moved the UI')
         return 0
+    if row and not pulls:
+        print('INCOMPLETE: row present, but this run has no pull comparison')
+        return 3
     if row:
         print('ROW PRESENT BUT NO PULL SHIFT: the user toggle may be off')
         return 2
