@@ -51,4 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
     fraction, _ = check.changed_fraction(out / 'a.png', out / 'd.png')
     assert fraction == 1.0, fraction
 
-print('Reachability checker: shot names, shift fraction and frozen frames PASS')
+    # The pull verdict must also reject a black frame: a home-screen swipe can
+    # change many pixels without keeping the settings page on screen.
+    assert check.lit_fraction(out / 'a.png') == 0.0
+    assert check.lit_fraction(out / 'b.png') == 1.0
+    assert 0.45 < check.lit_fraction(out / 'c.png') < 0.60
+
+print('Reachability checker: shot names, shift fraction, lit frame and frozen frames PASS')

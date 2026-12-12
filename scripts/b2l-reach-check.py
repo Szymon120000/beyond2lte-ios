@@ -62,6 +62,20 @@ def changed_fraction(before, after, width=360, threshold=24):
     return changed / float(width * height), mean
 
 
+def lit_fraction(path, threshold=16):
+    """Share of pixels brighter than the black wallpaper and the top off-screen area.
+
+    A Reachability pull keeps the (white) settings page on screen, shifted
+    down; a swipe that instead went home, or a compositor that lost the page,
+    leaves a nearly black frame.  That distinction matters because both change
+    plenty of pixels.
+    """
+    grey = Image.open(path).convert('L')
+    histogram = grey.histogram()
+    total = float(grey.width * grey.height)
+    return sum(histogram[threshold:]) / total
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -94,11 +108,17 @@ def main():
                                    ('reach2-before', 'reach2-pull')):
         if before_name in found and pull_name in found:
             fraction, mean = changed_fraction(found[before_name], found[pull_name])
-            pulls.append((pull_name, fraction, mean))
+            lit = lit_fraction(found[pull_name])
+            pulls.append((pull_name, fraction, mean, lit))
             print(f'  {pull_name} vs {before_name}: {fraction * 100:.1f}% pixels '
-                  f'changed, mean {mean:.1f}/255')
+                  f'changed, mean {mean:.1f}/255, {lit * 100:.1f}% lit')
 
-    shifted = any(fraction > 0.05 for _, fraction, _ in pulls)
+    shifted = any(fraction > 0.05 for _, fraction, _, _ in pulls)
+    lost = any(lit < 0.10 for _, _, _, lit in pulls)
+    if row and shifted and lost:
+        print('PULL MOVED BUT THE PAGE IS GONE: the compositor lost the shifted '
+              'settings page (black frame)')
+        return 2
     if row and shifted:
         print('PASS: Reachability row is present and the bottom-edge pull moved the UI')
         return 0
