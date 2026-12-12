@@ -22,10 +22,14 @@ tap 720 2532
 sleep 8000
 settle 3000 20000
 shot touch2-top
-swipe 720 2500 720 900 400
+swipe 720 2200 720 900 400
 sleep 1500
 settle 1500 10000
 shot touch2-mid
+swipe 720 2200 720 900 400
+sleep 1500
+settle 1500 10000
+shot touch2-bot
 swipe 720 2800 720 2904 250
 sleep 2000
 settle 2000 20000
