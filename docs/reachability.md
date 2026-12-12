@@ -152,11 +152,13 @@ changes after `reachabilitySupported` passes.
 `SBReachabilityEnabled` is on by default on this platform: disassembling
 `-[SBAccessibilityDefaults _bindAndRegisterDefaults]` shows it binds
 `allowReachability` to `kCFBooleanTrue` and `reallyDisableReachability` to
-`kCFBooleanFalse`.  A stock userdata therefore needs no toggle tap; only an
-archive that was explicitly left off would.  If a run ever
-shows the row switched off, turn it on at Accessibility > Touch >
-Reachability; that is a normal accessibility default and persists in
-userdata, unlike the hardware gate.
+`kCFBooleanFalse`.  The pristine userdata confirms it: its
+`private/var/mobile/Library/Preferences/com.apple.springboard.plist` holds only
+`MCForceShowCloudConfigurationUI = false`, with no `SBReachabilityEnabled`
+override.  A stock userdata therefore needs no toggle tap; only an archive that
+was explicitly left off would.  If a run ever shows the row switched off, turn
+it on at Accessibility > Touch > Reachability; that is a normal accessibility
+default and persists in userdata, unlike the hardware gate.
 
 ## Bottom-edge pull geometry
 
@@ -176,9 +178,14 @@ running one; when the comparison says the device was upgraded it sets
 server, whose `-init` enumerates the archive directory and removes each
 entry.  On an unchanged build the comparison is equal and no clear happens.
 
-The kernel seeder runs on every boot, so a single lost first boot is not
-fatal: the next boot publishes the archive again and the migration flag is
-already consumed.  Verification therefore has a second-boot plan,
+The pristine userdata and the boot image agree on build `23G90`:
+`com.apple.migration.plist` records `LastSystemVersion = 23G90` and
+`DMUserDataDisposition.buildVersion = 23G90`, while the boot image's
+`ProductBuildVersion` is `23G90`.  The first boot of this build is therefore
+not an upgrade and should keep the seeded archive.  The kernel seeder runs on
+every boot anyway, so a single lost first boot is not fatal; the next boot
+publishes the archive again and the migration flag is already consumed.
+Verification still has a second-boot plan,
 `tests/plans/reach-verify-boot2.txt`; it repeats the Touch page and
 bottom-edge pull after a clean reboot and is the authoritative check if the
 first boot shows no Reachability row.
