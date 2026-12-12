@@ -185,6 +185,15 @@ The pristine userdata and the boot image agree on build `23G90`:
 not an upgrade and should keep the seeded archive.  The kernel seeder runs on
 every boot anyway, so a single lost first boot is not fatal; the next boot
 publishes the archive again and the migration flag is already consumed.
+
+The live `userdata-work.img` snapshot cannot answer this question by itself.
+Its HFS+ catalog is readable, but the mobile home's file *data* reads as all
+zeros: 7z reports a headers error and extracts zeros, and a read-only
+`hfsfuse --force` mount lists every file yet returns zero bytes for both
+`com.apple.migration.plist` and `com.apple.springboard.plist` (system files
+such as `SystemVersion.plist` read correctly).  The image does not contain the
+data blocks those catalog records point at, so the build comparison is settled
+by the two-boot chain instead of by inspection.
 Verification still has a second-boot plan,
 `tests/plans/reach-verify-boot2.txt`; it repeats the Touch page and
 bottom-edge pull after a clean reboot and is the authoritative check if the
