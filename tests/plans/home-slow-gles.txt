@@ -1,0 +1,32 @@
+# GLES black-after-home with the slow-IPC logger on, so SpringBoard's and
+# backboardd's long waits are logged with userspace backtraces. No taps during
+# the wait: they would add IPC noise and the display stayed on in the last run.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=512
+bootarg b2l_slow=1
+frames 8 420000
+sleep 20000
+key home
+sleep 1500
+swipe 720 2903 720 1400 180
+sleep 2000
+settle 2000 10000
+shot home-check
+tap 202 384
+sleep 10000
+settle 2000 10000
+shot settings
+key home
+sleep 1000
+shot h001
+sleep 4000
+shot h005
+sleep 15000
+shot h020
+sleep 20000
+shot h040
+sleep 30000
+shot h070
+sleep 20000
+shot h090
+restart

@@ -311,7 +311,28 @@ def main():
         'ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy',
         'ShouldRunKeychainSyncMiniBuddy', 'ShouldRunMesaMiniBuddy',
         'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy', 'SilentICDPUpgrade')})
-    root.pref('com.apple.springboard', {'MCForceShowCloudConfigurationUI': False})
+    # Reachability is reported unsupported by this port's MobileGestalt data, and the
+    # answer SpringBoard caches from it never refreshes (docs/reachability.md). The
+    # capability check consults the current application's preference first, so seeding
+    # UIReachability here enables the feature above the MobileGestalt cache rather than
+    # editing that cache. SBReallyDisableReachability is the final veto; the enabled key
+    # is what -[SBReachabilityManager setReachabilityEnabled:] persists.
+    root.pref('com.apple.springboard', {
+        'MCForceShowCloudConfigurationUI': False,
+        'UIReachability': True,
+        'SBReallyDisableReachability': False,
+        'SBReachabilityEnabled': True,
+    })
+    # PrototypeTools reads a domain's root settings from this per-user archive. The
+    # allowOnAllDevices default is NO, and only the archive can raise it, so this is the
+    # fallback for builds whose UIReachability lookup does not resolve.
+    root.directory('private/var/mobile/Library/Prototyping', 501, 501)
+    root.directory('private/var/mobile/Library/Prototyping/Settings', 501, 501)
+    root.file(
+        'private/var/mobile/Library/Prototyping/Settings/SpringBoard-Reachability.settings',
+        plistlib.dumps({'_internal_class': 'SBReachabilitySettings',
+                        'allowOnAllDevices': True}, fmt=plistlib.FMT_BINARY),
+        501, 501)
     root.pref('com.apple.managedconfiguration.notbackedup', {
         'LockdownActivationIndicatesCloudConfigurationAvailable': False})
     # With this empty, every keyboard dock update in Spotlight rewrote it through

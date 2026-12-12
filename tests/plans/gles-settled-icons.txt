@@ -1,0 +1,30 @@
+# Clean, untouched GPU run: icons, navigation bar and Spotlight after long
+# settles. Nothing here depends on a person touching the phone.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=514
+frames 8 420000
+sleep 30000
+settle 3000 30000
+key home
+settle 1500 15000
+swipe 720 2903 720 1300 180
+settle 2000 20000
+shot home
+tap 202 384
+sleep 20000
+settle 5000 30000
+shot settings-20s
+sleep 15000
+settle 5000 30000
+shot settings-40s
+tap 110 250
+sleep 8000
+settle 3000 20000
+shot settings-root
+key home
+settle 3000 20000
+swipe 720 700 720 1900 300
+sleep 8000
+settle 5000 30000
+shot spotlight
+restart

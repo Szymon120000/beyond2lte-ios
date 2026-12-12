@@ -1,0 +1,43 @@
+# A/B of the black-after-home timeline: identical to home-recover-gles.txt but
+# with no b2l_gles boot argument, so the software translator presents instead.
+# A tap in an empty area wakes the display before each shot.
+frames 8 420000
+sleep 20000
+key home
+sleep 1500
+swipe 720 2903 720 1400 180
+sleep 2000
+settle 2000 10000
+shot home-check
+tap 202 384
+sleep 10000
+settle 2000 10000
+shot settings
+key home
+sleep 250
+shot h000
+sleep 2500
+tap 720 1500
+sleep 1500
+shot h004
+sleep 6000
+tap 720 1500
+sleep 1500
+shot h012
+sleep 12000
+tap 720 1500
+sleep 1500
+shot h026
+sleep 22000
+tap 720 1500
+sleep 1500
+shot h050
+sleep 30000
+tap 720 1500
+sleep 1500
+shot h082
+sleep 30000
+tap 720 1500
+sleep 1500
+shot h114
+restart

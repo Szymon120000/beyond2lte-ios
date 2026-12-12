@@ -1,0 +1,34 @@
+# Reachability check, stage 3: open Accessibility > Touch (row at y=2532) and
+# try the bottom-edge pull inside the app, where a shift is unmistakable.
+bootarg b2l_gles=1
+bootarg b2l_gles_flags=514
+frames 8 420000
+sleep 30000
+settle 3000 30000
+key home
+settle 1500 15000
+swipe 720 2903 720 1300 180
+settle 2000 20000
+tap 202 384
+sleep 12000
+settle 3000 20000
+tap 720 1687
+sleep 8000
+settle 3000 20000
+tap 720 2532
+sleep 8000
+settle 3000 20000
+shot touch
+swipe 720 2890 720 2903 250
+sleep 1500
+settle 1500 10000
+shot pull1
+swipe 720 2800 720 2903 250
+sleep 1500
+settle 1500 10000
+shot pull2
+swipe 720 2903 720 2400 250
+sleep 1500
+settle 1500 10000
+shot pull3
+restart
