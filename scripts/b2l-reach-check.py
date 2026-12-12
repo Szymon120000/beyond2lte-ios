@@ -157,6 +157,25 @@ def top_lit_fraction(path, share=0.2, threshold=16):
     return sum(histogram[threshold:]) / float(band.width * band.height)
 
 
+def pull_verdict(pulls):
+    """Classify the measured pull frames.
+
+    'shift' when one pull changed the frame, kept the page lit and left the
+    top dark (Reachability).  'moved' when a changed frame kept the top lit
+    (scroll, page change, keyboard).  'lost' only when every changed frame is
+    nearly black: one good pull followed by a frame the display timed out on
+    must still pass, which is why this cannot be a single global test.
+    """
+    moved = [pull for pull in pulls if pull[1] > 0.05]
+    if any(lit > 0.10 and top < 0.10 for _, _, _, lit, top in moved):
+        return 'shift'
+    if moved and all(lit <= 0.10 for _, _, _, lit, _ in moved):
+        return 'lost'
+    if any(lit > 0.10 for _, _, _, lit, _ in moved):
+        return 'moved'
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -204,23 +223,19 @@ def main():
                   f'changed, mean {mean:.1f}/255, {lit * 100:.1f}% lit, '
                   f'top {top * 100:.1f}% lit')
 
-    shifted = any(fraction > 0.05 and top < 0.10
-                  for _, fraction, _, _, top in pulls)
-    moved_only = any(fraction > 0.05 and top >= 0.10
-                     for _, fraction, _, _, top in pulls)
-    lost = any(lit < 0.10 for _, _, _, lit, _ in pulls)
-    if row and shifted and lost:
-        print('PULL MOVED BUT THE PAGE IS GONE: the compositor lost the shifted '
-              'settings page (black frame)')
-        return 2
-    if row and shifted:
+    verdict = pull_verdict(pulls)
+    if row and verdict == 'shift':
         print('PASS: Reachability row is present and the bottom-edge pull exposed '
               'the top of the screen')
         return 0
+    if row and verdict == 'lost':
+        print('PULL MOVED BUT THE PAGE IS GONE: the compositor lost the shifted '
+              'settings page (black frame)')
+        return 2
     if row and not pulls:
         print('INCOMPLETE: row present, but this run has no pull comparison')
         return 3
-    if row and moved_only:
+    if row and verdict == 'moved':
         print('PULL CHANGED THE PAGE WITHOUT EXPOSING THE TOP: that is a scroll '
               'or a page change, not Reachability')
         return 2

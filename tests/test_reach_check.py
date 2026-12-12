@@ -76,4 +76,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # A grey row elsewhere on the page must not leak into the row band.
     assert check.switch_green_fraction(page, *row) == 0.0
 
+    # One good pull followed by a frame the display timed out on is a pass,
+    # not a lost page; the verdict is per changed frame.
+    good = ('reach-pull1', 0.55, 120.0, 0.60, 0.02)
+    black = ('reach-pull2', 0.90, 240.0, 0.00, 0.00)
+    scroll = ('reach2-pull', 0.35, 30.0, 0.55, 0.40)
+    frozen = ('reach2-pull', 0.00, 0.0, 0.50, 0.50)
+    assert check.pull_verdict([good]) == 'shift'
+    assert check.pull_verdict([good, black]) == 'shift'
+    assert check.pull_verdict([scroll]) == 'moved'
+    assert check.pull_verdict([scroll, black]) == 'moved'
+    assert check.pull_verdict([black]) == 'lost'
+    assert check.pull_verdict([frozen]) is None
+    assert check.pull_verdict([]) is None
+
 print('Reachability checker: shot names, shift, lit frame, dark top and switch PASS')
