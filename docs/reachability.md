@@ -184,10 +184,20 @@ bottom-edge pull after a clean reboot and is the authoritative check if the
 first boot shows no Reachability row.
 
 `scripts/b2l-reach-check.py` turns a run's screenshots into a verdict: it
-OCRs the Touch shots for the row and measures how much the bottom-edge pull
-changed the frame (a frozen frame is not a shift).  `run_chain_phone2.sh`
-runs it after each boot and appends the result to the waiting log, so a
-missing row, a present-but-off toggle, and a working pull are distinguishable
-without watching the phone.
+OCRs the Touch shots for the row, reads the row's switch from the track colour
+(green is on, grey is off - not from the value text), and measures the
+bottom-edge pull.  A pull only counts when it both changes the frame and
+leaves the top ~20% dark: Reachability moves the whole window down and
+exposes the black wallpaper, while a scrolled list, a keyboard or a page
+change keeps a lit navigation bar there.  A nearly black pull frame is
+reported as a lost page, not as a shift.  Exit status is 0 pass, 1 row missing,
+2 row present but the pull is not proven (switch off, scroll, or lost page),
+3 incomplete.
+
+`run_chain_phone2.sh` runs the checker after each boot and appends the result
+to the waiting log, so a missing row, a present-but-off toggle, and a working
+pull are distinguishable without watching the phone.  The second-boot plan
+scrolls the Touch page back to the top before pulling, so the edge swipe
+cannot turn into a list scroll that changes pixels without moving the window.
 
 

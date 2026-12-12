@@ -47,6 +47,73 @@ def ocr(path):
     return out.stdout.lower() if out.returncode == 0 else None
 
 
+def word_boxes(path):
+    """Recognised words with their boxes: (word, left, top, width, height)."""
+    tesseract = shutil.which('tesseract')
+    if tesseract is None:
+        return []
+    try:
+        out = subprocess.run([tesseract, str(path), 'stdout', '--psm', '6', 'tsv'],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    boxes = []
+    for line in out.stdout.splitlines()[1:]:
+        fields = line.split('\t')
+        if len(fields) < 12:
+            continue
+        word = fields[11].strip()
+        if not word:
+            continue
+        try:
+            left, top, width, height = (int(fields[i]) for i in (6, 7, 8, 9))
+        except ValueError:
+            continue
+        boxes.append((word.lower(), left, top, width, height))
+    return boxes
+
+
+def switch_green_fraction(image, top, height):
+    """Share of green pixels in the switch area beside a settings row.
+
+    An enabled iOS switch has a green track; a disabled one has a grey track
+    and a white knob.  That separates the two without reading the value text.
+    """
+    width, image_height = image.size
+    centre = top + height // 2
+    reach = max(45, height)
+    x0, x1 = int(width * 0.72), int(width * 0.99)
+    y0, y1 = max(0, centre - reach), min(image_height, centre + reach)
+    data = image.crop((x0, y0, x1, y1)).convert('RGB').tobytes()
+    green = 0
+    for i in range(0, len(data), 3):
+        r, g, b = data[i], data[i + 1], data[i + 2]
+        if g > r + 25 and g > b + 25 and g > 90:
+            green += 1
+    return green / max(1, len(data) // 3)
+
+
+def row_switch(path):
+    """'on', 'off' or 'unknown' for the switch beside the Reachability row."""
+    boxes = [box for box in word_boxes(path) if box[0] == 'reachability']
+    if not boxes:
+        return 'unknown'
+    # The row label is the tallest match; description text is smaller.
+    _, _, top, _, height = max(boxes, key=lambda box: box[4])
+    try:
+        image = Image.open(path)
+    except OSError:
+        return 'unknown'
+    fraction = switch_green_fraction(image, top, height)
+    if fraction >= 0.04:
+        return 'on'
+    if fraction <= 0.015:
+        return 'off'
+    return 'unknown'
+
+
 def changed_fraction(before, after, width=360, threshold=24):
     """Fraction of pixels that differ by more than `threshold` after scaling."""
     a = Image.open(before).convert('L')
@@ -76,6 +143,20 @@ def lit_fraction(path, threshold=16):
     return sum(histogram[threshold:]) / total
 
 
+def top_lit_fraction(path, share=0.2, threshold=16):
+    """Lit share of the top strip, where Reachability exposes the wallpaper.
+
+    Moving the whole window down leaves the top ~40% of the screen empty.  A
+    scroll, a keyboard or a page change keeps a lit navigation bar there, so
+    this is what separates a real Reachability pull from a frame that merely
+    changed.
+    """
+    grey = Image.open(path).convert('L')
+    band = grey.crop((0, 0, grey.width, max(1, int(grey.height * share))))
+    histogram = band.histogram()
+    return sum(histogram[threshold:]) / float(band.width * band.height)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -95,9 +176,17 @@ def main():
     on_page = any(t is not None and 'assistivetouch' in t for t in text.values())
 
     print(f'{args.directory.name}: touch shots {touch or "none"}')
+    toggle = 'unknown'
     for name in touch:
-        state = 'OCR unavailable' if text[name] is None else (
-            'Reachability found' if 'reachability' in text[name] else 'no Reachability')
+        if text[name] is None:
+            state = 'OCR unavailable'
+        elif 'reachability' in text[name]:
+            switch = row_switch(found[name])
+            if switch == 'on' or (switch == 'off' and toggle == 'unknown'):
+                toggle = switch
+            state = f'Reachability found, switch {switch}'
+        else:
+            state = 'no Reachability'
         print(f'  {name}: {state}')
     if touch and not on_page and all(t is not None for t in text.values()):
         print('  note: no AssistiveTouch text; the Touch page may not be open')
@@ -109,24 +198,40 @@ def main():
         if before_name in found and pull_name in found:
             fraction, mean = changed_fraction(found[before_name], found[pull_name])
             lit = lit_fraction(found[pull_name])
-            pulls.append((pull_name, fraction, mean, lit))
+            top = top_lit_fraction(found[pull_name])
+            pulls.append((pull_name, fraction, mean, lit, top))
             print(f'  {pull_name} vs {before_name}: {fraction * 100:.1f}% pixels '
-                  f'changed, mean {mean:.1f}/255, {lit * 100:.1f}% lit')
+                  f'changed, mean {mean:.1f}/255, {lit * 100:.1f}% lit, '
+                  f'top {top * 100:.1f}% lit')
 
-    shifted = any(fraction > 0.05 for _, fraction, _, _ in pulls)
-    lost = any(lit < 0.10 for _, _, _, lit in pulls)
+    shifted = any(fraction > 0.05 and top < 0.10
+                  for _, fraction, _, _, top in pulls)
+    moved_only = any(fraction > 0.05 and top >= 0.10
+                     for _, fraction, _, _, top in pulls)
+    lost = any(lit < 0.10 for _, _, _, lit, _ in pulls)
     if row and shifted and lost:
         print('PULL MOVED BUT THE PAGE IS GONE: the compositor lost the shifted '
               'settings page (black frame)')
         return 2
     if row and shifted:
-        print('PASS: Reachability row is present and the bottom-edge pull moved the UI')
+        print('PASS: Reachability row is present and the bottom-edge pull exposed '
+              'the top of the screen')
         return 0
     if row and not pulls:
         print('INCOMPLETE: row present, but this run has no pull comparison')
         return 3
+    if row and moved_only:
+        print('PULL CHANGED THE PAGE WITHOUT EXPOSING THE TOP: that is a scroll '
+              'or a page change, not Reachability')
+        return 2
     if row:
-        print('ROW PRESENT BUT NO PULL SHIFT: the user toggle may be off')
+        if toggle == 'off':
+            print('ROW PRESENT BUT NO PULL SHIFT: the Reachability switch is OFF; '
+                  'turn it on in Accessibility > Touch')
+        elif toggle == 'on':
+            print('ROW AND SWITCH PRESENT BUT NO PULL SHIFT: check the pull geometry')
+        else:
+            print('ROW PRESENT BUT NO PULL SHIFT: the switch state could not be read')
         return 2
     if not touch:
         print('INCOMPLETE: no Touch-page screenshots')

@@ -57,4 +57,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert check.lit_fraction(out / 'b.png') == 1.0
     assert 0.45 < check.lit_fraction(out / 'c.png') < 0.60
 
-print('Reachability checker: shot names, shift fraction, lit frame and frozen frames PASS')
+    # Reachability moves the whole window down, so the top strip goes dark.  A
+    # scroll or a keyboard keeps the navigation bar lit and must not pass.
+    assert check.top_lit_fraction(out / 'a.png') == 0.0
+    assert check.top_lit_fraction(out / 'b.png') == 1.0
+    assert check.top_lit_fraction(out / 'c.png') == 0.0
+
+    # The switch state comes from the track colour beside the row label, not
+    # from the value text: green is on, grey is off.
+    row = (461, 39)
+    page = Image.new('RGB', (1440, 2904), 'white')
+    off = page.copy()
+    off.paste(Image.new('RGB', (146, 80), (197, 197, 199)), (1156, 440))
+    assert check.switch_green_fraction(off, *row) <= 0.015
+    on = page.copy()
+    on.paste(Image.new('RGB', (146, 80), (52, 199, 89)), (1156, 440))
+    assert check.switch_green_fraction(on, *row) >= 0.04
+    # A grey row elsewhere on the page must not leak into the row band.
+    assert check.switch_green_fraction(page, *row) == 0.0
+
+print('Reachability checker: shot names, shift, lit frame, dark top and switch PASS')
