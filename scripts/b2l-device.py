@@ -370,16 +370,26 @@ def cmd_test(d, a):
 
 
 def gpu_check(kernel, plan):
-    """A GPU comparison is void if the translator never ran (0157: the boot
-    self-test failed and backboardd silently drew everything on the CPU)."""
+    """A GPU comparison is void if neither the translator nor the GLES
+    compositor ran (0157: the boot self-test failed and backboardd silently
+    drew everything on the CPU).  In GLES mode the translator deliberately
+    stands down, so only one hook line appears."""
     text = kernel.read_text(errors="replace")
     selftest = "self test passed" in text
     running = "GPU UI: library running in pid" in text
-    hooked = "GPU UI: hook: installed" in text
+    translator = "GPU UI: hook: installed" in text
+    gles_hook = "B2L GLES: hook: installed" in text
+    gles_frames = len(re.findall(r"B2L GLES: eagl: (?:probe )?frame ", text))
     cpu_only = "b2l_gpu_ui=0" in plan
-    print(f"  GPU: self-test {'passed' if selftest else 'NOT PASSED'}, translator "
-          f"{'running and hooked' if running and hooked else 'NOT RUNNING'}{' (CPU-only plan)' if cpu_only else ''}")
-    if not cpu_only and not (selftest and running and hooked):
+    paths = []
+    if translator:
+        paths.append("translator")
+    if gles_hook or gles_frames:
+        paths.append(f"GLES ({gles_frames} frames)")
+    print(f"  GPU: self-test {'passed' if selftest else 'NOT PASSED'}, "
+          f"{' + '.join(paths) if paths else 'NOT RUNNING'}"
+          f"{' (CPU-only plan)' if cpu_only else ''}")
+    if not cpu_only and not (selftest and running and (translator or gles_hook or gles_frames)):
         print("  WARNING: this run did not exercise the GPU path")
 
 
