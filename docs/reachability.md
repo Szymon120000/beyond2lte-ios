@@ -132,3 +132,20 @@ verifies any existing file byte for byte.  `scripts/prepare-ios-root.py`
 writes the same content into the prepared root.  Host coverage lives in
 `tests/test-reachability-seed.py`.
 
+## First boot after a userdata migration
+
+SpringBoard can delete everything in the Settings archive directory once.
+Its startup migration compares the stored system build version with the
+running one; when the comparison says the device was upgraded it sets
+`shouldClearSettingsArchivesForMigration` on the PrototypeTools domain
+server, whose `-init` enumerates the archive directory and removes each
+entry.  On an unchanged build the comparison is equal and no clear happens.
+
+The kernel seeder runs on every boot, so a single lost first boot is not
+fatal: the next boot publishes the archive again and the migration flag is
+already consumed.  Verification therefore has a second-boot plan,
+`tests/plans/reach-verify-boot2.txt`; it repeats the Touch page and
+bottom-edge pull after a clean reboot and is the authoritative check if the
+first boot shows no Reachability row.
+
+
