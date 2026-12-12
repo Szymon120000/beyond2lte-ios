@@ -90,3 +90,45 @@ A fix has to sit above the cache:
 - teach libMobileGestalt/SpringBoard to answer `UIReachability` for this
   device, in the root image, where a signed-system change already lives.
 
+## Confirmed: the PrototypeTools archive sits above the cache
+
+Disassembling PrototypeTools on the iOS 26 shared cache settles the archive's
+location and shape:
+
+- `-[PTDomainInfo uniqueIdentifier]` joins `domainGroupName` and `domainName`
+  with `-` after stripping whitespace (`%@-%@`), so `SBReachabilityDomain`
+  is `SpringBoard-Reachability`.
+- `__PTPrototypeDirectory` is `<home>/Library/Prototyping`; for the mobile
+  user that is `/private/var/mobile/Library/Prototyping`.
+- `__SettingsArchiveDirectory` creates `<prototype>/Settings` with owner
+  account `mobile`.
+- A domain's settings archive is `<prototype>/Settings/<domainID>.settings`.
+  It is a **binary** property list dictionary written atomically with
+  `writeToFile:options:` (option 1).  The reader uses
+  `propertyListWithData:options:format:error:` and rejects a non-dictionary
+  archive.
+- `-[PTDomainServer localSettingsOfClass:]` calls
+  `_queue_archiveForDomainID:`, which reads that file and passes the
+  dictionary to `+[PTSettings settingsFromArchiveDictionary:]`.
+  `_internal_class` selects a subclass of the requested settings class; the
+  remaining keys are applied to the new object.
+- `-[SBReachabilitySettings setDefaultValues]` sets `allowOnAllDevices` to
+  `NO`; `+[SBReachabilityManager reachabilitySupported]` ORs the current
+  `rootSettings.allowOnAllDevices` into the MobileGestalt answer.
+
+So this plain binary plist is enough, with no MobileGestalt change:
+
+```
+_internal_class   = SBReachabilitySettings
+allowOnAllDevices = true
+```
+
+The kernel seeder (`xnu-overlay/bsd/kern/b2l_reachability_seed.h`) publishes
+those exact bytes from `b2l_userspace_before_init` after journal replay,
+gated by `b2l_reachability=1` (default on): it creates
+`Library/Prototyping` and `Library/Prototyping/Settings` as uid/gid 501,
+publishes the file as root:wheel 0644 through a synced staging hard link, and
+verifies any existing file byte for byte.  `scripts/prepare-ios-root.py`
+writes the same content into the prepared root.  Host coverage lives in
+`tests/test-reachability-seed.py`.
+
